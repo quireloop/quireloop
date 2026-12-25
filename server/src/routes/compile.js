@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { compileProject, cleanProject, pdfPathFor } from '../lib/latex.js';
+import { compileProject, cleanProject, pdfPathFor, readPdf } from '../lib/latex.js';
 import { parseLatexLog } from '../lib/latexLog.js';
 import { projectDir, resolveUserPath } from '../lib/storage.js';
 import { createSnapshot } from '../lib/versions.js';
@@ -42,11 +42,10 @@ export default async function compileRoutes(app) {
 
   app.get('/api/projects/:id/pdf', { preHandler: requireProjectAccess }, async (req, reply) => {
     try {
-      const pdfPath = await resolveUserPath(req.ownerId, req.params.id, pdfPathFor(req.manifest.mainFile));
-      fs.accessSync(pdfPath);
-      // O_NOFOLLOW because a running compile can still swap this file for a link.
-      const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW;
-      return reply.type('application/pdf').send(fs.createReadStream(pdfPath, { flags }));
+      await resolveUserPath(req.ownerId, req.params.id, pdfPathFor(req.manifest.mainFile));
+      const pdf = await readPdf(req.ownerId, req.params.id, req.manifest.mainFile);
+      if (!pdf) throw new Error('no PDF');
+      return reply.type('application/pdf').send(pdf);
     } catch {
       return reply.code(404).send({ error: 'pdf not found — compile the project first' });
     }

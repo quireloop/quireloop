@@ -202,7 +202,9 @@ and needs `deploy/docker-seccomp.json`; do not relax either to make a compile
 pass.
 Concurrency is bounded by a global semaphore (half the cores) plus a per-project
 lock, since one `build/` directory is shared. Raw logs are parsed into structured
-diagnostics by `lib/latexLog.js`. A successful compile auto-snapshots into
+diagnostics by `lib/latexLog.js`. While one runs, the PDF route serves the
+previous PDF (`readPdf`), because latexmk's output is missing or half-written
+until it ends. A successful compile auto-snapshots into
 version history.
 
 ### AI assistant

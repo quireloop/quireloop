@@ -60,6 +60,10 @@ export default async function collabRoutes(app) {
 
       const readyRoom = await collab.getRoom(req.ownerId, req.params.id, filePath);
       if (closed) return undefined;
+      // The file was renamed, deleted or restored while it was being opened.
+      // Joining the room that ended would leave this tab talking to nobody, so
+      // it is asked to connect again and finds out what became of the file.
+      if (readyRoom.closed) return ws.close(1012, 'file changed while opening');
 
       collab.addConnection(readyRoom, ws, req.userId, user?.email ?? 'unknown', req.projectRole, {
         deviceId: req.deviceId ?? null,

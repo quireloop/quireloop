@@ -132,3 +132,26 @@ test(
     assert.deepEqual(result.problems, [], JSON.stringify(result.problems));
   }
 );
+
+test('the PDF stays readable while a co-author compiles', { skip: !hasLatexmk && 'latexmk not installed' }, async () => {
+  const { app } = await getTestApp();
+  const { cookie } = await signup(app, 'reader@example.com');
+  const project = await createProject(app, cookie, 'Read while compiling');
+  const compile = () => app.inject({ method: 'POST', url: `/api/projects/${project.id}/compile`, headers: { cookie } });
+  assert.equal((await compile()).json().success, true);
+
+  let running = true;
+  const compiling = Promise.all([compile(), compile()]).finally(() => {
+    running = false;
+  });
+  let reads = 0;
+  while (running) {
+    const pdf = await app.inject({ method: 'GET', url: `/api/projects/${project.id}/pdf`, headers: { cookie } });
+    assert.equal(pdf.statusCode, 200, `the PDF was gone during a compile (read ${reads})`);
+    assert.ok(pdf.rawPayload.subarray(-32).toString('latin1').includes('%%EOF'), 'half a PDF was served');
+    reads += 1;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await compiling;
+  assert.ok(reads > 5, `only ${reads} reads`);
+});

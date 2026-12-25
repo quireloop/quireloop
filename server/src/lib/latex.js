@@ -1,5 +1,6 @@
 import { execa } from 'execa';
 import fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { projectDir } from './storage.js';
@@ -58,6 +59,29 @@ export function pdfPathFor(mainFile) {
   return path.join('build', `${path.basename(mainFile, '.tex')}.pdf`);
 }
 
+// The PDF from before the compile that is running now, by full path. A compile
+// removes the old PDF and takes seconds to write the new one, and in between a
+// co-author opening the paper was told there was no PDF, or got half of one.
+const previousPdfs = new Map();
+
+// O_NOFOLLOW because the paper's own compile can swap this file for a link.
+// Windows has no such flag, nor a sandbox that needs it.
+async function readPdfFile(file) {
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+// The newest finished PDF, or null when there is none.
+export async function readPdf(ownerId, projectId, mainFile) {
+  const file = path.join(projectDir(ownerId, projectId), pdfPathFor(mainFile));
+  // Asked again if the file is gone: a compile may have started in between.
+  return previousPdfs.get(file) ?? (await readPdfFile(file).catch(() => previousPdfs.get(file) ?? null));
+}
+
 // Compiles a project's main file with latexmk. Never throws for LaTeX
 // compile failures (non-zero latexmk exit) — only for infra problems
 // (e.g. latexmk not found), which callers should treat as a 500.
@@ -98,9 +122,12 @@ async function runLatexmk(cwd, mainFile, compiler) {
   // Otherwise a totally broken compile (source now fails outright) would
   // leave a stale PDF from the last *successful* run sitting in build/,
   // and the disk-existence check below would wrongly call that success.
-  await fs.rm(path.join(cwd, pdfPath), { force: true });
+  const pdfFile = path.join(cwd, pdfPath);
+  const previous = await readPdfFile(pdfFile).catch(() => null);
+  if (previous) previousPdfs.set(pdfFile, previous);
 
   try {
+    await fs.rm(pdfFile, { force: true });
     const { file, args, options, after } = await sandboxCommand(cwd, [
       'latexmk',
       // -g forces a full rebuild every time: without it, latexmk skips
@@ -145,6 +172,8 @@ async function runLatexmk(cwd, mainFile, compiler) {
     // execa with reject:false shouldn't throw for process errors, but guard
     // against spawn-level failures (e.g. latexmk missing from PATH).
     return { success: false, log: err.message, pdfPath: null };
+  } finally {
+    previousPdfs.delete(pdfFile);
   }
 }
 

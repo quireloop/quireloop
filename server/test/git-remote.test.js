@@ -170,3 +170,79 @@ test('a private repository is cloned, pushed to and pulled from, and the token n
   const config = sh('sh', ['-c', `cat "${dataDir}"/projects/*/${id}/.git/config`]);
   assert.ok(!config.includes(TOKEN));
 });
+
+// Someone has main.tex open and keeps typing while a co-author's push is
+// pulled in underneath them.
+async function openPaper(name) {
+  const res = await post('/api/projects/import-git', { name, gitUrl: remoteUrl, token: TOKEN });
+  assert.equal(res.statusCode, 201, res.body);
+  const project = res.json();
+  const collab = await import('../src/lib/collab.js');
+  const room = await collab.getRoom(project.ownerId, project.id, 'main.tex');
+  const { projectDir } = await import('../src/lib/storage.js');
+  return { id: project.id, collab, room, text: room.doc.getText('content'), dir: projectDir(project.ownerId, project.id) };
+}
+
+async function coauthorPushes(name, edit) {
+  const clone = path.join(work, name);
+  sh('git', ['clone', path.join(work, 'repos', 'paper.git'), clone]);
+  const file = path.join(clone, 'main.tex');
+  await fs.writeFile(file, edit(await fs.readFile(file, 'utf8')));
+  sh('git', ['-C', clone, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-am', name]);
+  sh('git', ['-C', clone, 'push', 'origin', 'main']);
+}
+
+test('a pull reaches an open editor and keeps what is typed while it runs', { skip }, async () => {
+  const paper = await openPaper('Open while pulling');
+  await coauthorPushes('coauthor-end', (t) => `${t}% from the co-author\n`);
+
+  const pulling = post(`/api/projects/${paper.id}/git/pull`, {});
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  paper.text.insert(0, '% typed during the pull\n');
+  const pulled = await pulling;
+  assert.equal(pulled.statusCode, 200, pulled.body);
+
+  await paper.collab.releaseRoom(paper.room);
+  const onDisk = await fs.readFile(path.join(paper.dir, 'main.tex'), 'utf8');
+  for (const text of [paper.text.toString(), onDisk]) {
+    assert.equal(text.split('% from the co-author').length, 2);
+    assert.equal(text.split('% typed during the pull').length, 2);
+    assert.equal(text.split('\\documentclass').length, 2);
+  }
+});
+
+test('a pull that conflicts shows both wordings in the open editor, and can be resolved there', { skip }, async () => {
+  const paper = await openPaper('Conflict');
+  await coauthorPushes('coauthor-conflict', (t) => t.replace('From the remote.', 'Their wording.'));
+  const mine = paper.text.toString();
+  const at = mine.indexOf('From the remote.');
+  assert.ok(at > 0);
+  paper.room.doc.transact(() => {
+    paper.text.delete(at, 'From the remote.'.length);
+    paper.text.insert(at, 'My wording.');
+  });
+  const committed = await post(`/api/projects/${paper.id}/git/commit`, { message: 'mine' });
+  assert.equal(committed.statusCode, 200, committed.body);
+
+  const pulled = await post(`/api/projects/${paper.id}/git/pull`, {});
+  assert.equal(pulled.statusCode, 400);
+  assert.match(pulled.json().error, /merge conflict/);
+  await paper.collab.rereadProject(paper.room.ownerId, paper.id);
+  const text = paper.text.toString();
+  assert.ok(text.includes('<<<<<<<') && text.includes('My wording.') && text.includes('Their wording.'), text);
+
+  // Resolved by typing, like any other edit.
+  const from = text.indexOf('<<<<<<<');
+  const to = text.indexOf('\n', text.indexOf('>>>>>>>')) + 1;
+  paper.room.doc.transact(() => {
+    paper.text.delete(from, to - from);
+    paper.text.insert(from, 'Our wording.\n');
+  });
+  const resolved = await post(`/api/projects/${paper.id}/git/commit`, { message: 'resolved' });
+  assert.equal(resolved.statusCode, 200, resolved.body);
+  const pushed = await post(`/api/projects/${paper.id}/git/push`, {});
+  assert.equal(pushed.statusCode, 200, pushed.body);
+  const remote = sh('git', ['-C', path.join(work, 'repos', 'paper.git'), 'show', 'main:main.tex']);
+  assert.ok(remote.includes('Our wording.') && !remote.includes('<<<<<<<'), remote);
+  await paper.collab.releaseRoom(paper.room);
+});

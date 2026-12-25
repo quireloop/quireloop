@@ -161,11 +161,14 @@ async function writeFileSafely(target, data) {
   }
 }
 
-// Records that the file on disk holds `text`, and that the doc's current state
-// is the one that text came from: the common ancestor for the next merge.
-function markInSync(room, text, stat) {
+// Records that the file on disk holds `text`, and that `state` is the one that
+// text came from: the common ancestor for the next merge. The two must be taken
+// at the same moment. A state read after the file was written also held what was
+// typed during the write, and the next outside edit, compared against it, looked
+// like someone had deleted that typing.
+function markInSync(room, text, stat, state) {
   room.disk = { text, mtimeMs: stat?.mtimeMs ?? null, size: stat?.size ?? null };
-  room.baseState = Y.encodeStateAsUpdate(room.doc);
+  room.baseState = state;
 }
 
 // Brings in a change made to the file outside Quireloop. A room stays loaded
@@ -362,6 +365,7 @@ function persistRoom(room) {
         return;
       }
       const text = room.doc.getText('content').toString();
+      const state = Y.encodeStateAsUpdate(room.doc);
       room.dirty = false;
       marks = new Map([...room.connMeta].map(([ws, meta]) => [ws, meta.seq]));
       // Rewriting identical text would only bump the file's time, which makes
@@ -369,8 +373,9 @@ function persistRoom(room) {
       if (text !== room.disk?.text) {
         await writeFileSafely(await resolveUserPath(room.ownerId, room.projectId, room.filePath), text);
       }
-      markInSync(room, text, await statFile(room));
-      await writeYdocState(room.ownerId, room.projectId, room.filePath, Y.encodeStateAsUpdate(room.doc));
+      markInSync(room, text, await statFile(room), state);
+      // The same state as the text, for the same reason: loading compares them.
+      await writeYdocState(room.ownerId, room.projectId, room.filePath, state);
     } catch (err) {
       // Said out loud, to the log and to everyone in the file: this used to be
       // swallowed, and a full disk looked exactly like a successful save.
@@ -517,7 +522,8 @@ async function loadRoom(room) {
   const before = restored ? room.doc.getText('content').toString() : null;
   if (restored) applyTextDiff(room.doc, initial);
   else if (initial) room.doc.getText('content').insert(0, initial);
-  markInSync(room, initial, await statFile(room).catch(() => null));
+  const loadedState = Y.encodeStateAsUpdate(room.doc);
+  markInSync(room, initial, await statFile(room).catch(() => null), loadedState);
 
   // Whatever was just written into the doc (the whole text for a file opened
   // for the first time, the difference for one changed while closed) has ids
@@ -923,7 +929,9 @@ export async function afterMove(ownerId, projectId, oldPath, newPath) {
 // half another.
 export async function withProjectLock(ownerId, projectId, fn) {
   const key = projectKey(ownerId, projectId);
-  await projectLocks.get(key);
+  // Asked again after every wait: several may have been waiting for the same
+  // lock, and only the first of them to wake up gets it.
+  while (projectLocks.has(key)) await projectLocks.get(key);
   let release;
   const lock = new Promise((resolve) => {
     release = resolve;
