@@ -112,3 +112,41 @@ export const LIBRARY_DIRS = (process.env.QUIRELOOP_LIBRARY_DIRS || '')
 // deployed behind a reverse proxy at a subpath instead of the domain root,
 // e.g. "/quireloop". Empty string mounts at root, the default.
 export const BASE_PATH = (process.env.QUIRELOOP_BASE_PATH || '').replace(/\/$/, '');
+
+// Whose word to take for a visitor's address and for whether they arrived over
+// https. Behind nginx every connection comes from nginx, so without this the
+// sign-in rate limit saw one address for everybody: ten wrong passwords from
+// anyone locked everyone out. The default trusts those headers only from this
+// machine itself, which is where a reverse proxy normally sits. A proxy on
+// another address (a Docker network, a load balancer) has to be named:
+// "true", "false", a number of hops, or addresses and ranges, comma-separated
+// ("loopback", "linklocal" and "uniquelocal" are understood).
+function parseTrustProxy(value) {
+  const v = (value ?? '').trim();
+  if (!v) return 'loopback';
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v.split(',').map((part) => part.trim()).filter(Boolean);
+}
+export const TRUST_PROXY = parseTrustProxy(process.env.QUIRELOOP_TRUST_PROXY);
+
+// "true" marks the session cookie https-only always, "false" never. Unset, it
+// follows each request: https-only when the visitor arrived over https (as
+// reported by a trusted proxy), so a TLS deployment is right without anyone
+// remembering a setting, and plain http on a laptop keeps working.
+export const SECURE_COOKIES =
+  process.env.QUIRELOOP_SECURE_COOKIES === 'true' ? true : process.env.QUIRELOOP_SECURE_COOKIES === 'false' ? false : 'auto';
+
+// Other origins allowed to call the API with a signed-in browser, comma-
+// separated ("https://tools.example.org"). Almost never needed: the interface
+// is served from the same origin as the API.
+export const ALLOWED_ORIGINS = (process.env.QUIRELOOP_ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+// Gives every account, not only admins, the folder <USER_HOME_BASE>/<the part
+// of their email before the @> without an admin assigning it. Only safe where
+// nobody can sign up with an address that isn't theirs.
+export const HOME_BY_EMAIL = process.env.QUIRELOOP_HOME_BY_EMAIL === 'true';

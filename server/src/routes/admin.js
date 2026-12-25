@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { listUsers, findUserById, updateUser, publicUser } from '../lib/auth.js';
-import { homeForUser } from '../lib/library.js';
+import { homeForUser, conventionalHome } from '../lib/library.js';
+import * as collab from '../lib/collab.js';
 import { createInvite, listInvites, revokeInvite } from '../lib/invites.js';
 import { requireAdmin } from '../lib/authMiddleware.js';
 import { getSettings, updateSettings } from '../lib/settings.js';
@@ -89,6 +90,9 @@ export default async function adminRoutes(app) {
         // panel so an admin can see the convention already works before
         // deciding whether to override it.
         resolvedHomeDir: (await homeForUser(u)) ?? '',
+        // A folder named after their email exists but isn't theirs until an
+        // admin says so: an email proves nothing about who signed up.
+        suggestedHomeDir: (await conventionalHome(u)) ?? '',
       }))
     );
   });
@@ -140,6 +144,8 @@ export default async function adminRoutes(app) {
     const user = await findUserById(id);
     if (!user) return reply.code(404).send({ error: 'user not found' });
     await updateUser(id, { disabled: true });
+    // Their open editing connections end now, not when they next reload.
+    await collab.revalidateConnections({ userId: id });
     return { ok: true };
   });
 

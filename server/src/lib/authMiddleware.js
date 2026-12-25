@@ -30,12 +30,23 @@ export async function requireAuth(req, reply) {
   // A disabled account's existing session cookie must stop working
   // immediately, not just its future logins.
   const user = await findUserById(userId);
-  if (!user || user.disabled) {
+  // The cookie is the whole session (nothing is kept server-side), so the only
+  // way to end one early is to stop recognising it: each carries the number its
+  // account had when it was issued, and "sign out everywhere" or a password
+  // change moves the account on. Cookies from before this existed carry none
+  // and count as 0, like an account that has never moved.
+  const current = (req.session.get('epoch') ?? 0) === (user?.sessionEpoch ?? 0);
+  if (!user || user.disabled || !current) {
     req.session.delete();
     return reply.code(401).send({ error: 'not authenticated' });
   }
   req.userId = userId;
   renewSession(req);
+}
+
+export function startSession(req, user) {
+  req.session.set('userId', user.id);
+  req.session.set('epoch', user.sessionEpoch ?? 0);
 }
 
 // The session's clock starts at sign-in and doesn't move by itself, so a person

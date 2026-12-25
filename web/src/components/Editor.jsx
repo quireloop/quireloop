@@ -13,8 +13,10 @@ import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import { vim, CodeMirror as VimCodeMirror } from '@replit/codemirror-vim';
+import * as encoding from 'lib0/encoding';
+import * as decoding from 'lib0/decoding';
 import { BASE_PATH } from '../basePath.js';
-import { api } from '../api.js';
+import { api, encodePath } from '../api.js';
 import { syncFlashField, revealSyncTarget, latexHoverPreviews, editorExtrasTheme } from '../lib/editorExtras.js';
 
 // @replit/codemirror-vim's normal-mode 'u' / Ctrl-r drive its own internal
@@ -38,6 +40,18 @@ VimCodeMirror.commands.redo = (cm) => {
   yRedoCommand(cm.cm6);
 };
 
+// Mirrors server/src/lib/collab.js: the two "is it saved" messages and the
+// reasons the server gives for closing a file.
+const MESSAGE_SAVED = 4;
+const MESSAGE_SAVE_FAILED = 5;
+const CLOSE_REPLACED = 4000;
+const CLOSE_ACCESS_CHANGED = 4001;
+const CLOSE_ACCESS_REMOVED = 4003;
+const CLOSE_FILE_GONE = 4004;
+const CLOSE_NOT_TEXT = 4005;
+const MARK_DELAY_MS = 150;
+const MARK_RETRY_MS = 4000;
+
 // \cite{...} and its many variants (\citep, \citet, \parencite, \autocite,
 // \footcite, biblatex's capitalized forms, ...) — matched generically by
 // "contains cite" rather than an exhaustive list of command names.
@@ -60,6 +74,38 @@ function citationCompletionSource(getBibEntries) {
       options: entries.map((e) => ({ label: e.key, detail: e.title, type: 'constant' })),
       validFor: /^[^,}]*$/,
     };
+  };
+}
+
+// \ref{, \eqref{, \autoref{, \cref{… offer every \label in the paper: the
+// ones in this file as it stands right now, and the ones in the other files
+// as the project page last collected them. Co-authors name labels in files
+// you don't have open, and a mistyped one only shows up as "??" in the PDF.
+const REF_COMMAND_RE = /\\(?:[a-zA-Z]*ref|labelcref)\*?\{[^}]*/;
+const LABEL_RE = /\\label\{([^}]+)\}/g;
+
+function refCompletionSource(getOtherLabels, filePath) {
+  return (context) => {
+    const before = context.matchBefore(REF_COMMAND_RE);
+    if (!before) return null;
+    const braceIdx = before.text.lastIndexOf('{');
+    const argsText = before.text.slice(braceIdx + 1);
+    const from = before.from + braceIdx + 1 + (argsText.lastIndexOf(',') + 1);
+
+    const seen = new Set();
+    const options = [];
+    for (const match of context.state.doc.toString().matchAll(LABEL_RE)) {
+      if (seen.has(match[1])) continue;
+      seen.add(match[1]);
+      options.push({ label: match[1], detail: 'this file', type: 'variable' });
+    }
+    for (const { label, file } of getOtherLabels()) {
+      if (file === filePath || seen.has(label)) continue;
+      seen.add(label);
+      options.push({ label, detail: file, type: 'variable' });
+    }
+    if (options.length === 0) return null;
+    return { from, options, validFor: /^[^,}]*$/ };
   };
 }
 
@@ -184,36 +230,39 @@ function suggestModeFilter(pendingSuggestionsRef) {
     tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
       chunks.push({ fromA, toA, fromB, toB, text: inserted.toString() });
     });
-    // Multi-range edits (e.g. multi-cursor) are rare enough here that
-    // rewriting them correctly isn't worth the complexity — let them
-    // through unmodified rather than mishandling them.
-    if (chunks.length !== 1) return tr;
 
-    const { fromA, toA, fromB, toB, text } = chunks[0];
-    const isPureInsert = fromA === toA && text.length > 0;
-    const isPureDelete = fromA < toA && text.length === 0;
-
-    if (isPureInsert) {
-      pendingSuggestionsRef.current.push({ type: 'insert', from: fromB, to: toB });
+    // Typing only adds text, so the edit goes through as it is and what it
+    // added is marked.
+    if (chunks.every((c) => c.fromA === c.toA)) {
+      for (const c of chunks) {
+        if (c.text.length > 0) pendingSuggestionsRef.current.push({ type: 'insert', from: c.fromB, to: c.toB });
+      }
       return tr;
     }
-    if (isPureDelete) {
-      pendingSuggestionsRef.current.push({ type: 'delete', from: fromA, to: toA });
-      // Keep the text but move the cursor to the start of the marked
-      // range — backspace then walks leftward marking successive
-      // characters instead of re-marking the same one forever.
-      return { selection: EditorSelection.cursor(fromA) };
+
+    // Anything that removes text is rewritten: the old text stays (marked as
+    // a suggested deletion) and the new text, if any, goes in right after it
+    // (marked as a suggested insertion). Every range of the edit is handled,
+    // so an edit made with several cursors, or a find-and-replace across the
+    // file, can't slip through unmarked the way it used to.
+    const changes = [];
+    let shift = 0; // how much longer the document is by the time each range is reached
+    let cursor = null;
+    for (const { fromA, toA, text } of chunks) {
+      if (toA > fromA) {
+        pendingSuggestionsRef.current.push({ type: 'delete', from: fromA + shift, to: toA + shift });
+        // After Backspace the cursor moves to the start of the marked range,
+        // so the next one marks the character before it, not the same one.
+        cursor ??= fromA + shift;
+      }
+      if (text.length > 0) {
+        changes.push({ from: toA, insert: text });
+        pendingSuggestionsRef.current.push({ type: 'insert', from: toA + shift, to: toA + shift + text.length });
+        shift += text.length;
+        cursor = toA + shift;
+      }
     }
-    // Replacement (paste over a selection, etc.): don't remove the old
-    // text — keep it (as a pending delete-suggestion) and insert the new
-    // text immediately after it (as a pending insert-suggestion), instead
-    // of the in-place replacement the user's keystroke asked for.
-    pendingSuggestionsRef.current.push({ type: 'delete', from: fromA, to: toA });
-    pendingSuggestionsRef.current.push({ type: 'insert', from: toA, to: toA + text.length });
-    return {
-      changes: { from: toA, to: toA, insert: text },
-      selection: EditorSelection.cursor(toA + text.length),
-    };
+    return { changes, selection: EditorSelection.cursor(cursor ?? 0) };
   });
 }
 
@@ -484,7 +533,13 @@ const Editor = forwardRef(function Editor(
     onJumpToPdf,
     onStatus,
     onRoomReset,
+    onFileGone,
+    carryOverRef,
+    onAccessChanged,
+    onAccessLost,
+    onNotText,
     bibEntries,
+    labels,
     onCollabHandles,
     onSelectionChange,
     onSuggestedChange,
@@ -504,6 +559,8 @@ const Editor = forwardRef(function Editor(
   const onStatusRef = useRef(onStatus);
   const onRoomResetRef = useRef(onRoomReset);
   const bibEntriesRef = useRef(bibEntries ?? []);
+  const labelsRef = useRef(labels);
+  labelsRef.current = labels;
   const onCollabHandlesRef = useRef(onCollabHandles);
   const onSelectionChangeRef = useRef(onSelectionChange);
   const onSuggestedChangeRef = useRef(onSuggestedChange);
@@ -515,6 +572,8 @@ const Editor = forwardRef(function Editor(
   onJumpToPdfRef.current = onJumpToPdf;
   onStatusRef.current = onStatus;
   onRoomResetRef.current = onRoomReset;
+  const closeHandlersRef = useRef({});
+  closeHandlersRef.current = { onFileGone, onAccessChanged, onAccessLost, onNotText };
   bibEntriesRef.current = bibEntries ?? [];
   onCollabHandlesRef.current = onCollabHandles;
   onSelectionChangeRef.current = onSelectionChange;
@@ -635,6 +694,7 @@ const Editor = forwardRef(function Editor(
       }
     },
     getText: () => viewRef.current?.state.doc.toString() ?? '',
+    focus: () => viewRef.current?.focus(),
   }));
 
   useEffect(() => {
@@ -646,28 +706,162 @@ const Editor = forwardRef(function Editor(
       ydoc
     );
 
+    // Unsaved typing brought over from this file's previous name.
+    const carried = carryOverRef?.current;
+    if (carried?.path === filePath) {
+      carryOverRef.current = null;
+      Y.applyUpdate(ydoc, carried.update);
+    }
+
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const provider = new WebsocketProvider(
       `${wsProtocol}//${window.location.host}${BASE_PATH}/ws/${projectId}`,
-      filePath,
+      // The room name becomes part of the address as it is.
+      encodePath(filePath),
       ydoc
     );
 
     if (user) {
       const { color, colorLight } = userColor(user.id);
-      provider.awareness.setLocalStateField('user', { name: user.email, color, colorLight });
+      // The server replaces the name with the signed-in account, so what
+      // others see can't be changed from here.
+      provider.awareness.setLocalStateField('user', { name: user.email, id: user.id, color, colorLight });
     }
 
-    // The server replaced this file's history, so this doc's saved state must
-    // not rejoin it. Reloading the project opens a new local store.
+    // What the toolbar says about this file. "Saved" has to mean the server
+    // wrote it to disk, so every local change is numbered, the number is sent
+    // after the change, and the server answers with the highest number that
+    // is on disk (MESSAGE_SAVED in server/src/lib/collab.js). Until this, the
+    // label said "Saved" as soon as the connection opened and kept saying it
+    // whatever happened afterwards.
+    let localSeq = 0;
+    let savedSeq = 0;
+    let connected = false;
+    let synced = false;
+    let saveError = null;
+    let ended = false; // closed for a reason that reconnecting can't fix
+    let markTimer = null;
+    let lastStatus = null;
+
+    const report = () => {
+      let state;
+      if (ended) state = 'ended';
+      else if (!connected) state = localSeq > savedSeq ? 'offline-unsent' : 'offline';
+      else if (!synced) state = 'syncing';
+      else if (saveError) state = 'save-failed';
+      else state = localSeq > savedSeq ? 'saving' : 'saved';
+      const key = `${state}:${saveError ?? ''}`;
+      if (key === lastStatus) return;
+      lastStatus = key;
+      onStatusRef.current?.(state, saveError);
+    };
+
+    const sendMark = () => {
+      markTimer = null;
+      if (!connected || !synced || provider.ws?.readyState !== 1) return;
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, MESSAGE_SAVED);
+      encoding.writeVarUint(encoder, localSeq);
+      provider.ws.send(encoding.toUint8Array(encoder));
+    };
+    const scheduleMark = () => {
+      markTimer ??= setTimeout(sendMark, MARK_DELAY_MS);
+    };
+    // A mark that got lost with a dropped connection is simply sent again.
+    const markRetry = setInterval(() => {
+      if (localSeq > savedSeq) scheduleMark();
+    }, MARK_RETRY_MS);
+
+    const onLocalUpdate = (_update, origin) => {
+      // Changes that arrive from the server are already there.
+      if (origin === provider) return;
+      localSeq += 1;
+      scheduleMark();
+      report();
+    };
+    ydoc.on('update', onLocalUpdate);
+
+    provider.messageHandlers[MESSAGE_SAVED] = (_encoder, decoder) => {
+      savedSeq = Math.max(savedSeq, decoding.readVarUint(decoder));
+      saveError = null;
+      report();
+    };
+    provider.messageHandlers[MESSAGE_SAVE_FAILED] = (_encoder, decoder) => {
+      saveError = decoding.readVarString(decoder);
+      report();
+    };
+
+    // Typing is held back until there is something to type into: this
+    // browser's own copy of the file, or the server's. An empty editor that
+    // accepted text before either arrived merged that text into the wrong
+    // place once the real file loaded.
+    const loadGate = new Compartment();
+    const locked = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
+    let loaded = false;
+    const markLoaded = () => {
+      if (loaded) return;
+      loaded = true;
+      viewRef.current?.dispatch({ effects: loadGate.reconfigure([]) });
+    };
+    indexeddb.whenSynced.then(() => {
+      if (ytext.length > 0) markLoaded();
+    });
+
     provider.on('connection-close', (event) => {
-      if (event?.code === 4000) {
+      const handlers = closeHandlersRef.current;
+      const stop = () => {
+        ended = true;
         provider.disconnect();
-        onRoomResetRef.current?.();
+        report();
+      };
+      if (event?.code === CLOSE_REPLACED) {
+        // The server replaced this file's history, so this doc's saved state
+        // must not rejoin it: merged, the whole text would be there twice.
+        // The local copy is dropped and the editor starts again from the
+        // server's. Anything typed here and never sent goes with it, so it is
+        // handed over for the person to keep.
+        stop();
+        const unsent = localSeq > savedSeq ? ytext.toString() : null;
+        indexeddb
+          .clearData()
+          .catch(() => {})
+          .then(() => onRoomResetRef.current?.(unsent));
+      } else if (event?.code === CLOSE_ACCESS_CHANGED) {
+        stop();
+        handlers.onAccessChanged?.();
+      } else if (event?.code === CLOSE_ACCESS_REMOVED) {
+        stop();
+        handlers.onAccessLost?.();
+      } else if (event?.code === CLOSE_FILE_GONE) {
+        stop();
+        // A renamed file is the same document under its new name, so what
+        // was typed here and not yet saved can follow it there and merge in.
+        const movedTo = event.reason?.startsWith('moved ') ? event.reason.slice(6) : null;
+        const unsent = movedTo && localSeq > savedSeq ? Y.encodeStateAsUpdate(ydoc) : null;
+        indexeddb.clearData().catch(() => {});
+        handlers.onFileGone?.(movedTo, unsent);
+      } else if (event?.code === CLOSE_NOT_TEXT) {
+        stop();
+        handlers.onNotText?.();
       }
     });
-    provider.on('status', ({ status }) => onStatusRef.current?.(status));
-    provider.on('sync', (synced) => onStatusRef.current?.(synced ? 'synced' : 'syncing'));
+    provider.on('status', ({ status }) => {
+      connected = status === 'connected';
+      if (!connected) synced = false;
+      report();
+    });
+    provider.on('sync', (isSynced) => {
+      synced = isSynced;
+      if (isSynced) {
+        markLoaded();
+        // Whatever this browser held from working offline has just been sent,
+        // so ask whether the server has it on disk before saying "Saved".
+        localSeq += 1;
+        scheduleMark();
+      }
+      report();
+    });
+    report();
 
     const reportChange = () => onChangeRef.current?.(ytext.toString());
     ytext.observe(reportChange);
@@ -690,6 +884,7 @@ const Editor = forwardRef(function Editor(
         foldGutter(),
         EditorView.lineWrapping,
         yCollab(ytext, provider.awareness),
+        loadGate.of(locked),
         spellcheckCompartmentRef.current.of(EditorView.contentAttributes.of(spellcheckAttrs(spellcheck))),
         grammarCompartmentRef.current.of(grammar ? grammarExtension(projectId) : []),
         suggestModeCompartmentRef.current.of(suggestMode ? suggestModeFilter(pendingSuggestionsRef) : []),
@@ -700,7 +895,11 @@ const Editor = forwardRef(function Editor(
         // sources, so both need to live in one autocompletion() call.
         latex({ enableAutocomplete: false }),
         autocompletion({
-          override: [latexCompletionSource(true), citationCompletionSource(() => bibEntriesRef.current)],
+          override: [
+            latexCompletionSource(true),
+            citationCompletionSource(() => bibEntriesRef.current),
+            refCompletionSource(() => labelsRef.current ?? [], filePath),
+          ],
         }),
         keymap.of(completionKeymap),
         search(),
@@ -815,6 +1014,14 @@ const Editor = forwardRef(function Editor(
 
     const view = new EditorView({ state, parent: containerRef.current });
     viewRef.current = view;
+    if (loaded) view.dispatch({ effects: loadGate.reconfigure([]) });
+
+    // Leaving with changes the server hasn't confirmed gets the browser's own
+    // "leave this page?" question.
+    const onBeforeUnload = (event) => {
+      if (localSeq > savedSeq && !readOnly && !ended) event.preventDefault();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
 
     // A jump into a file that isn't open yet (PDF double-click, search hit)
     // mounts this editor with an initial target. The document is usually
@@ -844,6 +1051,10 @@ const Editor = forwardRef(function Editor(
 
     return () => {
       onCollabHandlesRef.current?.(null);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      clearInterval(markRetry);
+      clearTimeout(markTimer);
+      ydoc.off('update', onLocalUpdate);
       ytext.unobserve(reportChange);
       ytext.unobserve(onTextForJump);
       provider.off('sync', onSyncForJump);

@@ -47,7 +47,7 @@ function Thread({ thread, currentUserId, isOwner, onSelect, onReply, onResolve, 
         <input
           value={replyText}
           onChange={(e) => setReplyText(e.target.value)}
-          placeholder="Reply…"
+          placeholder="Reply…" aria-label="Reply…"
           style={{ flex: 1, fontSize: 12, padding: 4 }}
         />
         <button type="submit" style={{ fontSize: 12 }}>

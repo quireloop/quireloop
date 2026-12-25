@@ -15,7 +15,9 @@ The full list of what Quireloop does. For how to use each one, see the
   sessions with a `secure`-flag cookie option for TLS deployments.
 - **Real-time collaboration** — multiple people editing the same file at
   once (Yjs CRDT), with each collaborator's cursor and attribution visible
-  live, backed by server-side persistence so edits survive a restart.
+  live, backed by server-side persistence so edits survive a restart. The
+  file list shows who has which file open, and the status beside the project
+  name says "Saved" only once the server has your text on disk.
 - **Roles & sharing** — collaborators are `editor` or `viewer` per project,
   picked from a list of the server's accounts; revocable, tokenized share
   links carry a role with them.
@@ -23,7 +25,10 @@ The full list of what Quireloop does. For how to use each one, see the
   concurrent edits), threaded and resolvable; a project chat sidebar
   alongside the editor.
 - **Projects & files** — multiple projects, nested folders, image/`.bib`
-  uploads, drag-and-drop, rename/delete.
+  uploads, drag-and-drop, rename/delete. Figures and PDFs open as a preview.
+  Renaming a file someone else has open takes them along to the new name.
+- **Links to a paper** — the address bar names the open paper, so a reload,
+  the Back button and a link sent to a co-author all land on it.
 - **Open folders already on disk** — a paper that already lives at
   `/home/you/papers/thesis` on the server (or on your own machine, running
   locally) opens as a project *in place*, from a browser in the dashboard:
@@ -34,7 +39,8 @@ The full list of what Quireloop does. For how to use each one, see the
   and `QUIRELOOP_LIBRARY_DIRS` adds shared ones.
 - **Templates** — start a new project from Blank, Article, Report, Beamer,
   or CV/Resume.
-- **Editor** — CodeMirror 6 with LaTeX syntax highlighting, autocomplete,
+- **Editor** — CodeMirror 6 with LaTeX syntax highlighting, autocomplete
+  (commands, `\cite{}` keys, and `\ref{}` labels from every file of the paper),
   code folding, find & replace, a symbol/snippet insert palette, spell
   check, optional Vim keybindings, dark mode, and autosave.
 - **Project-wide search** — grep across every file in a project, with a
@@ -84,6 +90,9 @@ The full list of what Quireloop does. For how to use each one, see the
   Google, plus buttons that hand a question to a subscription in a new tab
 
 ## Keeping your work safe
+
+- **Sign out everywhere** from Account settings; changing your password does
+  the same for every other browser.
 
 - **Server backups every 10 minutes** with hourly, daily and monthly copies, an off-site option,
   and a warning in the admin panel if they stop

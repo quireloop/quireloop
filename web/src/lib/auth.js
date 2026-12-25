@@ -30,6 +30,7 @@ export const authApi = {
   // loginTwoFactor above there is no second round trip.
   loginServerAccount: (username, password, code) => post('/login/server-account', { username, password, code }),
   logout: () => request('/logout', { method: 'POST' }),
+  logoutAll: () => request('/logout-all', { method: 'POST' }),
   changePassword: (currentPassword, newPassword) => post('/change-password', { currentPassword, newPassword }),
   setup2fa: () => post('/2fa/setup', {}),
   verify2fa: (code) => post('/2fa/verify', { code }),

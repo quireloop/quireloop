@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { LIBRARY_DIRS, USER_HOME_BASE } from '../config.js';
+import { LIBRARY_DIRS, USER_HOME_BASE, HOME_BY_EMAIL } from '../config.js';
 import { listUsers, updateUser } from './auth.js';
+import { getSettings, updateSettings } from './settings.js';
 
 // "Library" is the set of host directories a member may browse, so they can
 // open a folder of .tex files that already exists on the server (or on their
@@ -50,6 +51,11 @@ async function isDirectory(p) {
 //      email is nothing like its unix username, or papers kept off /home.
 //   2. <USER_HOME_BASE>/<email local part>, the convention on a server where
 //      accounts mirror unix users. Skipped silently if it isn't a directory.
+//      Only for an admin, unless QUIRELOOP_HOME_BY_EMAIL=true: an email address
+//      is whatever the person signing up typed, never checked, so applying this
+//      to everyone handed /home/arjun to anybody who signed up as
+//      arjun@anything. For a member it is shown to the admin as a suggestion
+//      (conventionalHome) and takes effect once the admin assigns it.
 //   3. The server process's own home, but only when this is a single-account
 //      install — then the app and the person really are the same user, which
 //      is what makes running Quireloop on your own laptop work out of the box.
@@ -62,11 +68,10 @@ export async function homeForUser(user) {
     return (await isDirectory(user.homeDir)) ? user.homeDir : null;
   }
 
-  const localPart = user.email.split('@')[0];
-  // A '/' or '..' smuggled through an email would build a path outside the
-  // base; basename can't escape it.
-  const byConvention = path.join(USER_HOME_BASE, path.basename(localPart));
-  if (await isDirectory(byConvention)) return byConvention;
+  if (user.role === 'admin' || HOME_BY_EMAIL) {
+    const byConvention = await conventionalHome(user);
+    if (byConvention) return byConvention;
+  }
 
   const users = await listUsers();
   if (users.length === 1 && users[0].id === user.id) {
@@ -82,6 +87,32 @@ export async function homeForUser(user) {
     }
   }
   return null;
+}
+
+// The folder the email convention points at, whether or not this account is
+// given it automatically.
+export async function conventionalHome(user) {
+  if (user.authProvider === 'pam') return null;
+  const localPart = user.email.split('@')[0];
+  // A '/' or '..' smuggled through an email would build a path outside the
+  // base; basename can't escape it.
+  const byConvention = path.join(USER_HOME_BASE, path.basename(localPart));
+  return (await isDirectory(byConvention)) ? byConvention : null;
+}
+
+// Runs once, on the first start after the email convention stopped applying to
+// members by itself. Whoever had a folder through it keeps that folder, now as
+// an explicit entry the admin can see and clear in the Admin panel, so nobody's
+// projects disappear in the upgrade; accounts made afterwards get none.
+export async function migrateHomeFolders() {
+  const settings = await getSettings();
+  if (settings.homeFoldersMigrated) return;
+  for (const user of await listUsers()) {
+    if (user.authProvider === 'pam' || user.homeDir || user.role === 'admin') continue;
+    const home = await conventionalHome(user);
+    if (home) await updateUser(user.id, { homeDir: home });
+  }
+  await updateSettings({ homeFoldersMigrated: true });
 }
 
 // The roots this particular user may browse, with placeholders expanded and

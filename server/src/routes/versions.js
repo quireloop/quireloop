@@ -59,9 +59,7 @@ export default async function versionsRoutes(app) {
 
   app.post('/api/projects/:id/versions/:versionId/restore', { preHandler: requireProjectWrite }, async (req, reply) => {
     try {
-      const result = await restoreVersion(req.ownerId, req.params.id, req.params.versionId);
-      collab.invalidateProject(req.ownerId, req.params.id);
-      return result;
+      return await restoreVersion(req.ownerId, req.params.id, req.params.versionId);
     } catch (err) {
       return reply.code(400).send({ error: err.message });
     }

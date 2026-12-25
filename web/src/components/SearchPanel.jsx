@@ -78,7 +78,7 @@ export default function SearchPanel({ projectId, onJump }) {
           value={query}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
-          placeholder="Search project files…"
+          placeholder="Search project files…" aria-label="Search project files…"
           style={{ width: '100%', fontSize: 13, padding: '4px 6px', boxSizing: 'border-box' }}
         />
       </div>

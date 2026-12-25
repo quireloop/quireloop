@@ -109,6 +109,11 @@ export async function findDeviceByToken(token) {
   return device;
 }
 
+export async function deviceExists(deviceId) {
+  const devices = await readJson(DEVICES_FILE, []);
+  return devices.some((d) => d.id === deviceId);
+}
+
 export async function listDevices(userId) {
   const devices = await readJson(DEVICES_FILE, []);
   return devices

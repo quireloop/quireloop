@@ -38,10 +38,11 @@ ExecStart=/usr/bin/node /opt/quireloop/server/src/start.js
 Environment=QUIRELOOP_DATA_DIR=/var/lib/quireloop/data
 Environment=PORT=4173
 
-# Uncomment if nginx is terminating TLS in front of this (see
-# deploy/nginx.conf.example) — without it the session cookie lacks the
-# `secure` flag, which is fine over plain HTTP but wrong once there's TLS.
-# Environment=QUIRELOOP_SECURE_COOKIES=true
+# With nginx on this machine in front (deploy/nginx.conf.example), listen on
+# this machine only, so nothing reaches the app around nginx and its TLS.
+# The sign-in cookie is then marked https-only by itself: the app believes
+# nginx (127.0.0.1) about how each visitor arrived.
+# Environment=QUIRELOOP_HOST=127.0.0.1
 
 # Uncomment to re-open public signup instead of the default invite-only
 # mode (see docs/install-server.md's configuration reference).
@@ -66,6 +67,11 @@ Environment=PATH=/usr/local/texlive/2025/bin/x86_64-linux:/usr/local/sbin:/usr/l
 # retrying and mark the unit failed if it keeps dying immediately.
 Restart=on-failure
 RestartSec=10
+
+# Stopping writes every open file to disk before the process leaves. It takes
+# a second or two; this is how long systemd waits before killing it.
+KillSignal=SIGTERM
+TimeoutStopSec=30
 
 # Modest hardening — the process only needs to read the repo and read/
 # write its own data directory, nothing else on the system.

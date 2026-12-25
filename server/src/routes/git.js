@@ -35,6 +35,7 @@ export default async function gitRoutes(app) {
 
   app.post('/api/projects/:id/git/push', { preHandler: requireProjectWrite }, async (req, reply) => {
     try {
+      await collab.flushProject(req.ownerId, req.params.id);
       return await pushProject(req.ownerId, req.params.id);
     } catch (err) {
       return reply.code(400).send({ error: err.message });
@@ -43,12 +44,19 @@ export default async function gitRoutes(app) {
 
   app.post('/api/projects/:id/git/pull', { preHandler: requireProjectWrite }, async (req, reply) => {
     try {
-      const result = await pullProject(req.ownerId, req.params.id);
+      // What is still only in memory goes to disk first, or the pull would
+      // merge with text that is two seconds old and the rest would be lost.
+      await collab.flushProject(req.ownerId, req.params.id);
+      // Nothing is saved while git rewrites the files. Afterwards every open
+      // file takes the pulled text in as it would any outside edit, keeping
+      // its history. Throwing the rooms away here, as a restore does, left
+      // editors disconnected for good, and a tab that came back still holding
+      // the old history ended up with the whole file twice.
+      const result = await collab.withProjectLock(req.ownerId, req.params.id, () =>
+        pullProject(req.ownerId, req.params.id)
+      );
       await syncFilesFromDisk(req.ownerId, req.params.id);
-      // A pull overwrites files on disk out from under any live Y.Doc, same
-      // as a version restore — disconnect live collab rooms so they don't
-      // later persist stale in-memory content back over the pulled files.
-      collab.invalidateProject(req.ownerId, req.params.id);
+      await collab.rereadProject(req.ownerId, req.params.id);
       return result;
     } catch (err) {
       return reply.code(400).send({ error: err.message });

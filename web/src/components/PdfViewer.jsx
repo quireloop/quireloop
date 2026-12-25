@@ -61,6 +61,7 @@ const PdfViewer = forwardRef(function PdfViewer({ url, projectId, onJumpToSource
   const [error, setError] = useState('');
   const [pageCount, setPageCount] = useState(0);
   const [scale, setScale] = useState(1.3);
+  const zoomChosenRef = useRef(false);
   const [pageInput, setPageInput] = useState('');
   const [darkPdf, setDarkPdf] = useState(() => readStoredFlag(DARK_PDF_STORAGE_KEY));
   const [searchQuery, setSearchQuery] = useState('');
@@ -362,7 +363,21 @@ const PdfViewer = forwardRef(function PdfViewer({ url, projectId, onJumpToSource
         if (cancelled) return;
         docRef.current = doc;
         setPageCount(doc.numPages);
-        await renderPages(doc, scale);
+        // The first PDF of a session opens fitted to the pane. At a fixed
+        // 130% the right-hand side of the page was cut off on most screens,
+        // and it looked like a broken compile. A zoom the person chose since
+        // is kept across recompiles.
+        let first = scale;
+        if (!zoomChosenRef.current && containerRef.current) {
+          const natural = (await doc.getPage(1)).getViewport({ scale: 1 }).width;
+          const available = containerRef.current.clientWidth - 24;
+          if (available > 100) {
+            first = Math.min(MAX_SCALE, Math.max(MIN_SCALE, available / natural));
+            setScale(first);
+          }
+        }
+        if (cancelled) return;
+        await renderPages(doc, first);
       } catch (err) {
         if (!cancelled) setError(err.message);
       }
@@ -375,6 +390,7 @@ const PdfViewer = forwardRef(function PdfViewer({ url, projectId, onJumpToSource
   }, [url]);
 
   async function applyScale(newScale) {
+    zoomChosenRef.current = true;
     const clamped = Math.min(MAX_SCALE, Math.max(MIN_SCALE, newScale));
     setScale(clamped);
     // Stretch the pages at once so zooming follows the click; the sharp render
@@ -426,7 +442,7 @@ const PdfViewer = forwardRef(function PdfViewer({ url, projectId, onJumpToSource
           <input
             value={pageInput}
             onChange={(e) => setPageInput(e.target.value)}
-            placeholder="Page"
+            placeholder="Page" aria-label="Page"
             title="Type a page number and press Enter"
             style={{ width: 48, padding: '2px 6px' }}
           />
@@ -438,7 +454,7 @@ const PdfViewer = forwardRef(function PdfViewer({ url, projectId, onJumpToSource
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={handleSearchKey}
-            placeholder="Find in PDF"
+            placeholder="Find in PDF" aria-label="Find in PDF"
             title="Enter: next match · Shift+Enter: previous · Esc: clear (Ctrl/Cmd+F from the PDF)"
             style={{ width: 88, padding: '2px 6px' }}
           />

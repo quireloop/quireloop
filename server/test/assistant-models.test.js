@@ -181,3 +181,32 @@ test('the backup folder may not be inside the data folder', async () => {
   const res = await call('POST', '/api/link/backup-folder', { path: path.join(DATA_DIR, 'x') });
   assert.equal(res.statusCode, 400);
 });
+
+test('an Ollama address cannot be used to reach where cloud hosts keep credentials, or to follow redirects', async () => {
+  for (const baseUrl of [
+    'http://169.254.169.254/latest/meta-data',
+    'http://[fe80::1]:11434',
+    'http://user:pass@localhost:11434',
+    'http://localhost:11434/?x=1',
+    'gopher://localhost:11434',
+  ]) {
+    const res = await call('POST', '/api/assistant/ollama-models', { baseUrl });
+    assert.equal(res.statusCode, 400, baseUrl);
+    const saved = await call('POST', '/api/auth/assistant-settings', { provider: 'ollama', ollamaBaseUrl: baseUrl });
+    assert.equal(saved.statusCode, 400, baseUrl);
+  }
+
+  // Somewhere that answers by sending the server on to another address.
+  const http = await import('node:http');
+  const bouncer = http.createServer((req, res) => {
+    res.writeHead(302, { location: `${fakeUrl}/api/tags` });
+    res.end();
+  });
+  await new Promise((resolve) => bouncer.listen(0, '127.0.0.1', resolve));
+  try {
+    const res = await call('POST', '/api/assistant/ollama-models', { baseUrl: `http://127.0.0.1:${bouncer.address().port}` });
+    assert.equal(res.statusCode, 502, 'a redirect was followed');
+  } finally {
+    bouncer.close();
+  }
+});

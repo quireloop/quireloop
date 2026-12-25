@@ -153,14 +153,14 @@ export default function SourceControlPanel({ projectId, beforeAction, onPulled, 
           <input
             value={remoteUrl}
             onChange={(e) => setRemoteUrl(e.target.value)}
-            placeholder="https://github.com/you/paper.git"
+            placeholder="https://github.com/you/paper.git" aria-label="https://github.com/you/paper.git"
             style={{ padding: 6, fontSize: 12 }}
             required
           />
           <input
             value={remoteToken}
             onChange={(e) => setRemoteToken(e.target.value)}
-            placeholder="Access token (leave blank if public)"
+            placeholder="Access token (leave blank if public)" aria-label="Access token (leave blank if public)"
             type="password"
             style={{ padding: 6, fontSize: 12 }}
           />
@@ -194,7 +194,7 @@ export default function SourceControlPanel({ projectId, beforeAction, onPulled, 
           <textarea
             value={message}
             onChange={(e) => setMessage(e.target.value)}
-            placeholder="Commit message"
+            placeholder="Commit message" aria-label="Commit message"
             rows={2}
             style={{ width: '100%', padding: 6, fontSize: 12, resize: 'vertical', fontFamily: 'inherit' }}
           />

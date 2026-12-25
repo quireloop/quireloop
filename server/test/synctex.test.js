@@ -214,19 +214,21 @@ test('LuaLaTeX cannot reach anything outside the sandbox', { skip: sandboxSkip }
   await fs.writeFile(secret, 'TOPSECRET');
   const paper = path.join(libraryRoot, 'lua');
   await fs.mkdir(path.join(paper, '.git', 'hooks'), { recursive: true });
+  // No "~=" in the Lua: TeX expands "~" inside \directlua before Lua sees it,
+  // which on some TeX Live releases is a syntax error that skips the chunk.
   await fs.writeFile(
     path.join(paper, 'main.tex'),
     `\\documentclass{article}\n\\begin{document}\n\\directlua{
       local f = io.open("${secret}", "r")
       texio.write_nl("SECRET:" .. tostring(f and f:read("*a")))
       local g = io.open("${escaped}", "w")
-      texio.write_nl("ESCAPE:" .. tostring(g ~= nil))
+      texio.write_nl("ESCAPE:" .. tostring(not (g == nil)))
       local h = io.open("${paper}/.git/hooks/pre-commit", "w")
-      texio.write_nl("HOOK:" .. tostring(h ~= nil))
+      texio.write_nl("HOOK:" .. tostring(not (h == nil)))
       local s = io.open("${paper}/main.tex", "a")
-      texio.write_nl("SOURCE:" .. tostring(s ~= nil))
+      texio.write_nl("SOURCE:" .. tostring(not (s == nil)))
       local b = io.open("build/written.txt", "w")
-      texio.write_nl("BUILD:" .. tostring(b ~= nil))
+      texio.write_nl("BUILD:" .. tostring(not (b == nil)))
       if b then b:close() end
     }\nBody.\n\\end{document}\n`
   );

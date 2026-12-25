@@ -2,11 +2,23 @@ import { BASE_PATH } from './basePath.js';
 
 const BASE = `${BASE_PATH}/api`;
 
+// File names can hold '#', '?' or '%', which would otherwise cut the address
+// short or change its meaning. The slashes between folders stay.
+export const encodePath = (path) => path.split('/').map(encodeURIComponent).join('/');
+
 async function request(path, options = {}) {
-  const res = await fetch(BASE + path, options);
+  let res;
+  try {
+    res = await fetch(BASE + path, options);
+  } catch {
+    throw Object.assign(new Error('The server cannot be reached right now.'), { offline: true });
+  }
   if (!res.ok && res.status !== 204) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.error || `request failed: ${res.status}`);
+    // The session ended (signed out elsewhere, or it ran out). The app shows
+    // the sign-in page instead of a workspace where every action fails.
+    if (res.status === 401) window.dispatchEvent(new Event('quireloop:signed-out'));
+    throw Object.assign(new Error(body.error || `request failed: ${res.status}`), { status: res.status });
   }
   if (res.status === 204) return null;
   const contentType = res.headers.get('content-type') || '';
@@ -139,14 +151,23 @@ export const api = {
   revokeShareLink: (id, token) => request(`/projects/${id}/share-links/${token}`, { method: 'DELETE' }),
   joinShareLink: (token) => request(`/share-links/${token}/join`, { method: 'POST' }),
 
-  readFile: (id, path) => request(`/projects/${id}/files/${path}`),
+  readFile: (id, path) => request(`/projects/${id}/files/${encodePath(path)}`),
   writeFile: (id, path, content) =>
-    request(`/projects/${id}/files/${path}`, {
+    request(`/projects/${id}/files/${encodePath(path)}`, {
       method: 'PUT',
       headers: { 'content-type': 'text/plain' },
       body: content,
     }),
-  deleteFile: (id, path) => request(`/projects/${id}/files/${path}`, { method: 'DELETE' }),
+  // Refused if the name is taken, so "New file" can't empty an existing one.
+  createFile: (id, path) =>
+    request(`/projects/${id}/files/${encodePath(path)}?create=1`, {
+      method: 'PUT',
+      headers: { 'content-type': 'text/plain' },
+      body: '',
+    }),
+  rawUrl: (id, path) => `${BASE}/projects/${id}/raw/${encodePath(path)}`,
+  presence: (id) => request(`/projects/${id}/presence`),
+  deleteFile: (id, path) => request(`/projects/${id}/files/${encodePath(path)}`, { method: 'DELETE' }),
   deleteFiles: (id, paths) =>
     request(`/projects/${id}/files/delete-many`, {
       method: 'POST',
@@ -165,10 +186,11 @@ export const api = {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ oldPath, newPath }),
     }),
-  uploadFile: (id, file) => {
+  uploadFile: (id, file, folder) => {
     const form = new FormData();
     form.append('file', file);
-    return request(`/projects/${id}/upload`, { method: 'POST', body: form });
+    const qs = folder ? `?folder=${encodeURIComponent(folder)}` : '';
+    return request(`/projects/${id}/upload${qs}`, { method: 'POST', body: form });
   },
 
   compile: (id) => request(`/projects/${id}/compile`, { method: 'POST' }),
@@ -222,7 +244,7 @@ export const api = {
   gitPush: (id) => request(`/projects/${id}/git/push`, { method: 'POST' }),
   gitPull: (id) => request(`/projects/${id}/git/pull`, { method: 'POST' }),
 
-  recentEditors: (id, path) => request(`/projects/${id}/recent-editors/${path}`),
+  recentEditors: (id, path) => request(`/projects/${id}/recent-editors/${encodePath(path)}`),
 
   listComments: (id, filePath) =>
     request(`/projects/${id}/comments${filePath ? `?file=${encodeURIComponent(filePath)}` : ''}`),

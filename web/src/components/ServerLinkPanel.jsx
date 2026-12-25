@@ -52,7 +52,7 @@ function BackupFolder() {
         <input
           value={path}
           onChange={(e) => setPath(e.target.value)}
-          placeholder="/home/you/OneDrive/Quireloop backup"
+          placeholder="/home/you/OneDrive/Quireloop backup" aria-label="/home/you/OneDrive/Quireloop backup"
           style={{ flex: 1, padding: 6 }}
         />
         <button type="submit">Save</button>
@@ -200,14 +200,14 @@ export default function ServerLinkPanel({ onChange }) {
             setUrl(e.target.value);
             setProbe(null);
           }}
-          placeholder="https://your-server/quireloop"
+          placeholder="https://your-server/quireloop" aria-label="https://your-server/quireloop"
           style={{ padding: 8 }}
           required
         />
         <input
           value={deviceName}
           onChange={(e) => setDeviceName(e.target.value)}
-          placeholder="Name for this computer"
+          placeholder="Name for this computer" aria-label="Name for this computer"
           style={{ padding: 8 }}
         />
         {probe && !probe.trusted ? (

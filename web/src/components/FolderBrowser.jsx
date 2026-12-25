@@ -79,7 +79,7 @@ export default function FolderBrowser({ roots, onClose, onOpened }) {
         <input
           value={jumpTo}
           onChange={(e) => setJumpTo(e.target.value)}
-          placeholder="…or paste a path, e.g. /home/you/papers/thesis"
+          placeholder="…or paste a path, e.g. /home/you/papers/thesis" aria-label="…or paste a path, e.g. /home/you/papers/thesis"
           style={{ flex: 1, padding: 8, fontFamily: 'monospace', fontSize: 13 }}
         />
         <button type="submit" style={{ padding: '8px 12px' }}>
@@ -149,7 +149,7 @@ export default function FolderBrowser({ roots, onClose, onOpened }) {
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Project name"
+              placeholder="Project name" aria-label="Project name"
               style={{ flex: 1, padding: 8 }}
             />
             <button type="button" onClick={handleOpen} disabled={!canOpen || busy} style={{ padding: '8px 16px' }}>

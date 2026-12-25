@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execa } from 'execa';
 import { projectDir } from './storage.js';
 import { PROJECTS_DIR } from '../config.js';
-import { withToken, withoutToken } from './gitAuth.js';
+import { withToken, withoutToken, authEnv } from './gitAuth.js';
 
 const PUSH_PULL_TIMEOUT_MS = 60_000;
 const CREDENTIALS_FILE = '.quireloop-remote.json';
@@ -44,6 +44,21 @@ const SAFE_GIT_CONFIG = [
   /^pull\.(rebase|ff)$/,
   /^push\.default$/,
 ];
+
+let envAuth;
+
+// How to reach a remote with a token: [address, extra environment]. See
+// lib/gitAuth.js for why the environment is preferred.
+export async function remoteAccess(url, token) {
+  envAuth ??= execa('git', ['--version'])
+    .then(({ stdout }) => {
+      const [, major, minor] = /(\d+)\.(\d+)/.exec(stdout) ?? [];
+      return Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 31);
+    })
+    .catch(() => false);
+  if (!token) return [url, {}];
+  return (await envAuth) ? [withoutToken(url), authEnv(token)] : [withToken(url, token), {}];
+}
 
 async function assertSafeRepo(dir) {
   const gitPath = path.join(dir, '.git');
@@ -151,7 +166,11 @@ export async function ensureGitRepo(ownerId, projectId) {
 
   const status = await git(dir, ['status', '--porcelain']);
   if (status.stdout.trim()) {
-    await git(dir, [...GIT_IDENTITY, 'add', '-A', '--', '.', `:!${CREDENTIALS_FILE}`]);
+    // The token file must never be committed. Excluding it in the `add` itself
+  // (":!file") makes git exit with an error once the file is also ignored,
+  // which it always is, so every commit of a project with a remote failed.
+  await git(dir, [...GIT_IDENTITY, 'add', '-A', '--', '.']);
+  await git(dir, ['rm', '--cached', '--ignore-unmatch', '--quiet', '--', CREDENTIALS_FILE]);
     await git(dir, [...GIT_IDENTITY, 'commit', '-m', 'Initial commit']);
   }
 }
@@ -194,7 +213,11 @@ export async function gitCommit(ownerId, projectId, message) {
     return { ok: true, committed: false };
   }
 
-  await git(dir, [...GIT_IDENTITY, 'add', '-A', '--', '.', `:!${CREDENTIALS_FILE}`]);
+  // The token file must never be committed. Excluding it in the `add` itself
+  // (":!file") makes git exit with an error once the file is also ignored,
+  // which it always is, so every commit of a project with a remote failed.
+  await git(dir, [...GIT_IDENTITY, 'add', '-A', '--', '.']);
+  await git(dir, ['rm', '--cached', '--ignore-unmatch', '--quiet', '--', CREDENTIALS_FILE]);
   await git(dir, [...GIT_IDENTITY, 'commit', '-m', message?.trim() || 'Update']);
   return { ok: true, committed: true };
 }
@@ -273,6 +296,9 @@ function friendlyGitError(err) {
       'pull created a merge conflict — resolve it in the .tex file directly, then commit and push again'
     );
   }
+  if (/would be overwritten|commit your changes|unmerged files|not concluded your merge/i.test(combined)) {
+    return withDetail('you have changes that are not committed yet — commit them first, then pull');
+  }
   if (/rejected|non-fast-forward/i.test(combined)) return withDetail('rejected — pull first to bring in remote changes');
   if (/couldn't find remote ref/i.test(combined)) {
     return withDetail(
@@ -293,7 +319,7 @@ export async function pushProject(ownerId, projectId) {
   if (!creds) throw new Error('no remote configured yet — set one first');
 
   const localBranch = await currentBranch(dir);
-  const authedUrl = withToken(creds.url, creds.token);
+  const [authedUrl, env] = await remoteAccess(creds.url, creds.token);
 
   // Push to whatever branch name the remote actually uses, not whatever
   // the local repo happens to be on — some hosts
@@ -304,7 +330,7 @@ export async function pushProject(ownerId, projectId) {
   // where there's no remote name to defer to.
   let remoteBranch = localBranch;
   try {
-    const resolved = await resolveRemoteBranch(authedUrl, localBranch);
+    const resolved = await resolveRemoteBranch(authedUrl, env, localBranch);
     if (resolved.branch) remoteBranch = resolved.branch;
   } catch {
     // Remote unreachable for discovery — fall through and let the push
@@ -312,7 +338,7 @@ export async function pushProject(ownerId, projectId) {
   }
 
   try {
-    await git(dir, ['push', '-u', authedUrl, `${localBranch}:${remoteBranch}`], { timeout: PUSH_PULL_TIMEOUT_MS });
+    await git(dir, ['push', '-u', authedUrl, `${localBranch}:${remoteBranch}`], { timeout: PUSH_PULL_TIMEOUT_MS, env });
   } catch (err) {
     throw new Error(friendlyGitError(err));
   }
@@ -325,9 +351,10 @@ export async function pushProject(ownerId, projectId) {
 // but a wrong assumption here is exactly "couldn't find remote ref X" —
 // so pull is worth the extra round trip to get right, and it also means a
 // remote that doesn't use `master` just works.
-async function resolveRemoteBranch(authedUrl, localBranch) {
+async function resolveRemoteBranch(authedUrl, env, localBranch) {
   const { stdout } = await execa('git', [...GIT_SAFETY, 'ls-remote', '--heads', authedUrl], {
     timeout: PUSH_PULL_TIMEOUT_MS,
+    env: { ...process.env, ...env },
   });
   const heads = stdout
     .split('\n')
@@ -347,11 +374,11 @@ export async function pullProject(ownerId, projectId) {
   if (!creds) throw new Error('no remote configured yet — set one first');
 
   const localBranch = await currentBranch(dir);
-  const authedUrl = withToken(creds.url, creds.token);
+  const [authedUrl, env] = await remoteAccess(creds.url, creds.token);
 
   let branch;
   try {
-    const resolved = await resolveRemoteBranch(authedUrl, localBranch);
+    const resolved = await resolveRemoteBranch(authedUrl, env, localBranch);
     if (!resolved.branch) {
       throw new Error(
         "the remote reports no branches at all — check that the repository has been set up and that the URL is its git clone URL"
@@ -371,8 +398,9 @@ export async function pullProject(ownerId, projectId) {
     // side, so a plain `git pull` refuses to merge at all. Safe to pass
     // unconditionally — it's a no-op when the histories *do* share an
     // ancestor (e.g. after "Import from Git", a real `git clone`).
-    await git(dir, ['pull', '--no-rebase', '--allow-unrelated-histories', authedUrl, branch], {
+    await git(dir, [...GIT_IDENTITY, 'pull', '--no-rebase', '--allow-unrelated-histories', authedUrl, branch], {
       timeout: PUSH_PULL_TIMEOUT_MS,
+      env,
     });
   } catch (err) {
     throw new Error(friendlyGitError(err));

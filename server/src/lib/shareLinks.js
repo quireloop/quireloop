@@ -50,3 +50,14 @@ export async function findShareLink(token) {
   if (!link || link.revoked) return null;
   return link;
 }
+
+// A deleted project's links must not outlive it: project ids are random, but a
+// link that still resolves is a grant waiting for something to attach to.
+export async function revokeAllForProject(projectId) {
+  await updateJson(
+    SHARE_LINKS_FILE,
+    [],
+    (links) => (links.some((l) => l.projectId === projectId) ? links.filter((l) => l.projectId !== projectId) : undefined),
+    MODE
+  );
+}

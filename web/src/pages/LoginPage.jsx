@@ -230,12 +230,12 @@ export default function LoginPage({ onAuthenticated }) {
             <input
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              placeholder="123456"
+              placeholder="123456" aria-label="123456"
               autoFocus
               style={{ padding: 8, fontSize: 18, textAlign: 'center', letterSpacing: 4 }}
             />
             {error && <p style={{ color: 'crimson', margin: 0 }}>{error}</p>}
-            <button type="submit" disabled={busy} style={{ padding: 8 }}>
+            <button type="submit" className="primary-button" disabled={busy} style={{ padding: 8 }}>
               {busy ? 'Verifying…' : 'Verify'}
             </button>
             <button type="button" onClick={() => setTempToken(null)} style={{ padding: 8 }}>
@@ -286,7 +286,7 @@ export default function LoginPage({ onAuthenticated }) {
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="Username"
+              placeholder="Username" aria-label="Username"
               autoFocus
               autoComplete="username"
               style={{ padding: 8 }}
@@ -294,7 +294,7 @@ export default function LoginPage({ onAuthenticated }) {
             <input
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Password"
+              placeholder="Password" aria-label="Password"
               type="password"
               autoComplete="current-password"
               style={{ padding: 8 }}
@@ -302,13 +302,13 @@ export default function LoginPage({ onAuthenticated }) {
             <input
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              placeholder="Verification code"
+              placeholder="Verification code" aria-label="Verification code"
               inputMode="numeric"
               autoComplete="one-time-code"
               style={{ padding: 8, letterSpacing: 2 }}
             />
             {error && <p style={{ color: 'crimson', margin: 0 }}>{error}</p>}
-            <button type="submit" disabled={busy} style={{ padding: 8 }}>
+            <button type="submit" className="primary-button" disabled={busy} style={{ padding: 8 }}>
               {busy ? 'Checking…' : 'Log in'}
             </button>
           </form>
@@ -317,7 +317,7 @@ export default function LoginPage({ onAuthenticated }) {
           <input
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="Email"
+            placeholder="Email" aria-label="Email"
             type="email"
             autoFocus
             style={{ padding: 8 }}
@@ -325,7 +325,7 @@ export default function LoginPage({ onAuthenticated }) {
           <input
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password"
+            placeholder="Password" aria-label="Password"
             type="password"
             style={{ padding: 8 }}
           />
@@ -333,13 +333,13 @@ export default function LoginPage({ onAuthenticated }) {
             <input
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value)}
-              placeholder="Invite code"
+              placeholder="Invite code" aria-label="Invite code"
               required
               style={{ padding: 8 }}
             />
           )}
           {error && <p style={{ color: 'crimson', margin: 0 }}>{error}</p>}
-          <button type="submit" disabled={busy} style={{ padding: 8 }}>
+          <button type="submit" className="primary-button" disabled={busy} style={{ padding: 8 }}>
             {busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Log in'}
           </button>
         </form>

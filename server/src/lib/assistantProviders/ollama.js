@@ -2,6 +2,8 @@
 // as a normal leading message. Uses Ollama's native /api/chat endpoint
 // (newline-delimited JSON, one object per line) rather than an
 // OpenAI-compatibility shim — no extra dependency needed, just fetch.
+import { ollamaBase } from '../ollamaUrl.js';
+
 class OllamaError extends Error {
   constructor(status, body) {
     super(`ollama request failed: ${status}`);
@@ -11,17 +13,19 @@ class OllamaError extends Error {
 }
 
 export async function listModels(config) {
-  const baseUrl = config.ollamaBaseUrl.replace(/\/+$/, '');
-  const res = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(5000) });
+  const baseUrl = await ollamaBase(config);
+  // No redirects: the address was checked, where it sends us on was not.
+  const res = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(5000), redirect: 'error' });
   if (!res.ok) throw new OllamaError(res.status, '');
   const body = await res.json();
   return (body.models ?? []).map((m) => m.name).filter(Boolean).sort();
 }
 
 export async function streamChat({ config, system, messages, maxTokens, onDelta, signal }) {
-  const baseUrl = config.ollamaBaseUrl.replace(/\/+$/, '');
+  const baseUrl = await ollamaBase(config);
   const res = await fetch(`${baseUrl}/api/chat`, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       model: config.model,

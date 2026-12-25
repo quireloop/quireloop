@@ -78,6 +78,11 @@ server {
     # without sending a WS frame, and nginx's default 60s proxy_read_timeout
     # would silently kill that socket out from under them, which then
     # shows up as "why did my collaborator's cursor disappear".
+    # Serving Quireloop under a path (https://your-domain/quireloop/, with
+    # QUIRELOOP_BASE_PATH=/quireloop and a frontend built with
+    # VITE_BASE_PATH=/quireloop/): write the two locations below as
+    # "/quireloop/ws/" and "/quireloop/" and leave proxy_pass exactly as it
+    # is, with no path after the port, so the prefix is passed on untouched.
     location /ws/ {
         proxy_pass http://127.0.0.1:4173;
         proxy_http_version 1.1;
@@ -87,7 +92,11 @@ server {
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
 
+        # Host and X-Forwarded-Host are how the app recognises its own pages
+        # when it checks where an editing connection comes from; without
+        # them every connection is refused as coming from another site.
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -109,10 +118,18 @@ server {
         # scheme instead of "127.0.0.1" and "http" for every request — the
         # per-IP login rate limiter in particular needs a real client IP
         # to be meaningful behind a proxy.
+        # X-Forwarded-Proto is also what marks the sign-in cookie https-only.
+        # The app believes these headers only from addresses it trusts: this
+        # machine by default, see QUIRELOOP_TRUST_PROXY for Docker.
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+
+        # A compile may take up to a minute before the first byte of the
+        # answer; nginx's default of 60s is too close to that.
+        proxy_read_timeout 180s;
 
         # Belt-and-suspenders: `Connection ""` clears any stray Upgrade
         # header on ordinary requests so nginx's connection reuse to the

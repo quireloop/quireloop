@@ -145,7 +145,7 @@ function AssistantSettingsSection() {
               type="password"
               value={anthropicKey}
               onChange={(e) => setAnthropicKey(e.target.value)}
-              placeholder="sk-ant-…"
+              placeholder="sk-ant-…" aria-label="sk-ant-…"
               style={{ flex: 1, padding: 6, fontSize: 12 }}
             />
             <button type="submit" disabled={busy || !anthropicKey.trim()} style={{ fontSize: 12 }}>
@@ -188,7 +188,7 @@ function AssistantSettingsSection() {
             <input
               value={ollamaBaseUrl}
               onChange={(e) => setOllamaBaseUrl(e.target.value)}
-              placeholder="http://localhost:11434"
+              placeholder="http://localhost:11434" aria-label="http://localhost:11434"
               style={{ width: '100%', padding: 6, fontSize: 12, marginTop: 2 }}
             />
           </label>
@@ -249,7 +249,7 @@ function AssistantSettingsSection() {
               type="password"
               value={keyDraft}
               onChange={(e) => setKeyDraft(e.target.value)}
-              placeholder="sk-…"
+              placeholder="sk-…" aria-label="sk-…"
               style={{ flex: 1, padding: 6, fontSize: 12 }}
             />
             <button type="submit" disabled={busy || !keyDraft.trim()} style={{ fontSize: 12 }}>
@@ -309,7 +309,7 @@ function AssistantSettingsSection() {
               type="password"
               value={keyDraft}
               onChange={(e) => setKeyDraft(e.target.value)}
-              placeholder="Paste your key"
+              placeholder="Paste your key" aria-label="Paste your key"
               style={{ flex: 1, padding: 6, fontSize: 12 }}
             />
             <button type="submit" disabled={busy || !keyDraft.trim()} style={{ fontSize: 12 }}>
@@ -486,7 +486,7 @@ export default function AccountSettings({ user, onClose, onUserUpdate }) {
           <input
             value={code}
             onChange={(e) => setCode(e.target.value)}
-            placeholder="123456"
+            placeholder="123456" aria-label="123456"
             style={{ padding: 6, textAlign: 'center', letterSpacing: 2 }}
           />
           <button type="submit" disabled={busy} style={{ padding: 6, fontSize: 13 }}>
@@ -500,7 +500,7 @@ export default function AccountSettings({ user, onClose, onUserUpdate }) {
           <input
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password to disable 2FA"
+            placeholder="Password to disable 2FA" aria-label="Password to disable 2FA"
             type="password"
             style={{ padding: 6, fontSize: 13 }}
           />
@@ -519,21 +519,21 @@ export default function AccountSettings({ user, onClose, onUserUpdate }) {
         <input
           value={currentPassword}
           onChange={(e) => setCurrentPassword(e.target.value)}
-          placeholder="Current password"
+          placeholder="Current password" aria-label="Current password"
           type="password"
           style={{ padding: 6, fontSize: 13 }}
         />
         <input
           value={newPassword}
           onChange={(e) => setNewPassword(e.target.value)}
-          placeholder="New password"
+          placeholder="New password" aria-label="New password"
           type="password"
           style={{ padding: 6, fontSize: 13 }}
         />
         <input
           value={confirmPassword}
           onChange={(e) => setConfirmPassword(e.target.value)}
-          placeholder="Confirm new password"
+          placeholder="Confirm new password" aria-label="Confirm new password"
           type="password"
           style={{ padding: 6, fontSize: 13 }}
         />
@@ -545,6 +545,21 @@ export default function AccountSettings({ user, onClose, onUserUpdate }) {
       </form>
         </>
       )}
+
+      <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '12px 0' }} />
+
+      <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 6 }}>Signed in elsewhere?</div>
+      <button
+        type="button"
+        style={{ padding: 6, fontSize: 13, width: '100%' }}
+        title="Ends every session of this account, on every browser, this one included. Linked computers stay linked."
+        onClick={async () => {
+          await authApi.logoutAll().catch(() => {});
+          window.dispatchEvent(new Event('quireloop:signed-out'));
+        }}
+      >
+        Sign out everywhere
+      </button>
 
       <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '12px 0' }} />
 

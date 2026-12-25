@@ -17,10 +17,12 @@ import {
 import { pamEnabled, authenticate as pamAuthenticate } from '../lib/pam.js';
 import { PAM_EMAIL_DOMAIN } from '../config.js';
 import { createSecret, checkCode, enrollmentDetails } from '../lib/twoFactor.js';
-import { requireAuth } from '../lib/authMiddleware.js';
+import { requireAuth, startSession } from '../lib/authMiddleware.js';
+import * as collab from '../lib/collab.js';
 import { PROVIDER_IDS, isValidModelId } from './assistant.js';
 import { consumeInvite, isInviteValid } from '../lib/invites.js';
 import { ensureGuide, isPersonalHost } from '../lib/guide.js';
+import { normalizeOllamaUrl } from '../lib/ollamaUrl.js';
 import { registerFailure, isBlocked, clear } from '../lib/rateLimit.js';
 
 // Open signup is only possible for the very first account (bootstrapping
@@ -103,7 +105,7 @@ export default async function authRoutes(app) {
         return reply.code(403).send({ error: 'invite code was already used, try again' });
       }
     }
-    req.session.set('userId', user.id);
+    startSession(req, user);
     return reply.code(201).send(publicUser(user));
   });
 
@@ -158,7 +160,7 @@ export default async function authRoutes(app) {
 
     clear(ipKey);
     clear(userKey);
-    req.session.set('userId', user.id);
+    startSession(req, user);
     return publicUser(user);
   });
 
@@ -190,7 +192,7 @@ export default async function authRoutes(app) {
     }
     clear(ipKey);
     clear(emailKey);
-    req.session.set('userId', user.id);
+    startSession(req, user);
     return publicUser(user);
   });
 
@@ -219,12 +221,22 @@ export default async function authRoutes(app) {
     }
     clear(ipKey);
     clear(emailKey);
-    req.session.set('userId', user.id);
+    startSession(req, user);
     return publicUser(user);
   });
 
   app.post('/api/auth/logout', async (req, reply) => {
     req.session.delete();
+    return reply.code(204).send();
+  });
+
+  // Ends every session of this account, on every browser, this one included.
+  // Plain sign-out only forgets the cookie in the browser it is pressed in.
+  app.post('/api/auth/logout-all', { preHandler: requireAuth }, async (req, reply) => {
+    const user = await findUserById(req.userId);
+    await updateUser(req.userId, { sessionEpoch: (user.sessionEpoch ?? 0) + 1 });
+    req.session.delete();
+    await collab.revalidateConnections({ userId: req.userId });
     return reply.code(204).send();
   });
 
@@ -251,7 +263,14 @@ export default async function authRoutes(app) {
     if (!newPassword || newPassword.length < 8) {
       return reply.code(400).send({ error: 'new password must be at least 8 characters' });
     }
-    await updateUser(req.userId, { passwordHash: await hashPassword(newPassword) });
+    // Whoever else holds a session for this account (the reason passwords get
+    // changed) is signed out; this browser carries on.
+    const updated = await updateUser(req.userId, {
+      passwordHash: await hashPassword(newPassword),
+      sessionEpoch: (user.sessionEpoch ?? 0) + 1,
+    });
+    startSession(req, updated);
+    await collab.revalidateConnections({ userId: req.userId });
     return { ok: true };
   });
 
@@ -334,14 +353,15 @@ export default async function authRoutes(app) {
       next.anthropicModel = anthropicModel || undefined;
     }
     if (ollamaBaseUrl !== undefined) {
+      let address;
       if (ollamaBaseUrl) {
         try {
-          new URL(ollamaBaseUrl);
-        } catch {
-          return reply.code(400).send({ error: 'that does not look like a valid URL' });
+          address = normalizeOllamaUrl(ollamaBaseUrl);
+        } catch (err) {
+          return reply.code(400).send({ error: err.message });
         }
       }
-      next.ollamaBaseUrl = ollamaBaseUrl || undefined;
+      next.ollamaBaseUrl = address;
     }
     if (ollamaModel !== undefined) {
       next.ollamaModel = ollamaModel || undefined;

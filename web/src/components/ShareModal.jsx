@@ -199,6 +199,7 @@ export default function ShareModal({ manifest, isOwner, onClose, onUpdated }) {
                 </label>
                 {picked[p.id] && (
                   <select
+                    aria-label={`Role for ${p.email}`}
                     value={picked[p.id]}
                     onChange={(e) => setPicked((current) => ({ ...current, [p.id]: e.target.value }))}
                     disabled={busy}
@@ -234,6 +235,7 @@ export default function ShareModal({ manifest, isOwner, onClose, onUpdated }) {
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
               {isOwner ? (
                 <select
+                  aria-label={`Role of ${c.email}`}
                   value={roleOf(c)}
                   disabled={busy}
                   onChange={(e) => handleRoleChange(c.userId, e.target.value)}
@@ -262,7 +264,7 @@ export default function ShareModal({ manifest, isOwner, onClose, onUpdated }) {
             Anyone with an account who opens the link joins with the role you pick.
           </p>
           <div style={{ display: 'flex', gap: 6, marginTop: 6, marginBottom: 8 }}>
-            <select value={linkRole} onChange={(e) => setLinkRole(e.target.value)} style={{ fontSize: 13, flex: 1 }}>
+            <select aria-label="Role given by the link" value={linkRole} onChange={(e) => setLinkRole(e.target.value)} style={{ fontSize: 13, flex: 1 }}>
               <option value="editor">Editor</option>
               <option value="viewer">Viewer</option>
             </select>

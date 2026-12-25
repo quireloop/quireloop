@@ -5,6 +5,8 @@ import * as devices from '../lib/devices.js';
 import { requireAuth, requireProjectAccess, requireProjectWrite, resolveRole } from '../lib/authMiddleware.js';
 import { createProject, listProjectsForUser, removeFileEntry, syncFilesFromDisk, upsertFileEntry, updateManifest } from '../lib/manifest.js';
 import { resolveUserPath } from '../lib/storage.js';
+
+const COMPILERS = ['pdflatex', 'xelatex', 'lualatex'];
 import { MAX_SYNC_FILE_BYTES, isSyncablePath, listSyncFiles } from '../lib/syncFiles.js';
 
 // What a linked computer talks to. lib/syncClient.js is the other end.
@@ -64,6 +66,8 @@ export default async function syncRoutes(app) {
     if (!(await devices.revokeDevice(req.userId, req.params.deviceId))) {
       return reply.code(404).send({ error: 'computer not found' });
     }
+    // Its live editing connections go with its token.
+    await collab.revalidateConnections({ userId: req.userId });
     return reply.code(204).send();
   });
 
@@ -95,7 +99,7 @@ export default async function syncRoutes(app) {
       ...m,
       files: [],
       mainFile: isSyncablePath(req.body?.mainFile) ? req.body.mainFile : m.mainFile,
-      compiler: req.body?.compiler ?? m.compiler,
+      compiler: COMPILERS.includes(req.body?.compiler) ? req.body.compiler : m.compiler,
     }));
     return reply.code(201).send({ id: manifest.id, name: manifest.name, role: 'owner' });
   });
@@ -125,6 +129,12 @@ export default async function syncRoutes(app) {
       try {
         const target = await targetFor(req, relPath);
         if (update) {
+          // A laptop sending a file the server doesn't have is starting that
+          // file's history. One left behind by a file of the same name deleted
+          // earlier would count as an unrelated copy, and the laptop's text
+          // would be set aside as a conflict.
+          const isNew = await fs.stat(target).then(() => false, () => true);
+          if (isNew) await collab.dropYdocState(req.ownerId, req.params.id, relPath);
           await fs.mkdir(path.dirname(target), { recursive: true });
           const handle = await fs.open(target, 'a');
           await handle.close();
@@ -158,7 +168,7 @@ export default async function syncRoutes(app) {
     try {
       const target = await targetFor(req, req.query.path);
       await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, req.body);
+      await collab.withFile(req.ownerId, req.params.id, req.query.path, () => fs.writeFile(target, req.body));
       await upsertFileEntry(req.ownerId, req.params.id, req.query.path);
       return { ok: true };
     } catch (err) {

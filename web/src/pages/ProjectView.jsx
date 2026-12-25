@@ -5,6 +5,7 @@ import { BASE_PATH } from '../basePath.js';
 import FileTree from '../components/FileTree.jsx';
 import Editor from '../components/Editor.jsx';
 import PdfViewer from '../components/PdfViewer.jsx';
+import FilePreview from '../components/FilePreview.jsx';
 import CompileLogPanel from '../components/CompileLogPanel.jsx';
 import OutlinePanel from '../components/OutlinePanel.jsx';
 import SymbolPalette from '../components/SymbolPalette.jsx';
@@ -43,13 +44,26 @@ const GRAMMAR_STORAGE_KEY = 'quireloop:grammar';
 const VIM_MODE_STORAGE_KEY = 'quireloop:vimMode';
 const SUGGEST_MODE_STORAGE_KEY = 'quireloop:suggestMode';
 
-const STATUS_LABEL = {
-  connecting: 'Connecting…',
-  connected: 'Syncing…',
-  syncing: 'Syncing…',
-  synced: 'Saved',
-  disconnected: 'Offline — changes saved locally',
+// What the pill says, and the longer explanation behind it. "Saved" is only
+// ever shown once the server has confirmed the file is on its disk.
+const STATUS = {
+  connecting: ['Connecting…', 'Connecting to the server'],
+  syncing: ['Loading…', 'Getting the latest text from the server'],
+  saving: ['Saving…', 'Your last changes are on their way to the server'],
+  saved: ['Saved', 'Everything you typed is saved on the server'],
+  offline: ['Offline', 'No connection to the server. You can keep writing: changes are kept in this browser and sent when the connection returns.'],
+  'offline-unsent': [
+    'Offline, not sent yet',
+    'No connection to the server. Your latest changes are kept in this browser only, and will be sent when the connection returns. Keep this tab open.',
+  ],
+  'save-failed': ['Not saved', 'The server could not save this file'],
+  ended: ['Closed', 'This file is no longer open for editing here'],
 };
+const STATUS_OK = new Set(['saved']);
+const STATUS_PROBLEM = new Set(['offline', 'offline-unsent', 'save-failed', 'ended']);
+
+const MANIFEST_POLL_MS = 5000;
+const TEXT_TYPES = ['tex', 'bib', 'cls', 'sty'];
 
 const SYNC_LABEL = {
   online: 'Synced with server',
@@ -72,8 +86,43 @@ const THEME_LABEL = {
 };
 const NEXT_THEME_NAME = { light: 'dark', dark: 'neon', neon: 'light' };
 
+// A phone or a narrow window: three columns side by side leave each one too
+// thin to use, so the PDF goes under the editor and the file list starts closed.
+function useNarrow() {
+  const query = '(max-width: 760px)';
+  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const onChange = () => setNarrow(media.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+  return narrow;
+}
+
 export default function ProjectView({ projectId, onBack, user }) {
-  const [manifest, setManifest] = useState(null);
+  const narrow = useNarrow();
+  const [manifest, setManifestState] = useState(null);
+  const manifestJsonRef = useRef('');
+  // The project is asked for every few seconds; an answer that changes
+  // nothing must not re-render the whole workspace.
+  function setManifest(next) {
+    const json = JSON.stringify(next);
+    if (json === manifestJsonRef.current) return;
+    manifestJsonRef.current = json;
+    setManifestState(next);
+  }
+  // Counted up to open the current file afresh (after its history was
+  // replaced, or this person's access changed) when nothing else about it did.
+  const [editorEpoch, setEditorEpoch] = useState(0);
+  const [saveError, setSaveError] = useState(null);
+  const [notice, setNotice] = useState(null); // { text, download?: { name, text } }
+  const [notText, setNotText] = useState(() => new Set());
+  const [presence, setPresence] = useState({});
+  // Set when the server says the open file was renamed: where it went, and
+  // what was typed here that had not been saved when it did.
+  const movedRef = useRef(null);
+  const carryOverRef = useRef(null);
   const [activePath, setActivePath] = useState(null);
   const [content, setContent] = useState('');
   const [collabStatus, setCollabStatus] = useState('connecting');
@@ -93,6 +142,10 @@ export default function ProjectView({ projectId, onBack, user }) {
   const [theme, cycleTheme] = useTheme();
   const [sidebarOpen, setSidebarOpen] = useSidebarOpen();
   const sidebarPanelRef = useRef(null);
+  useEffect(() => {
+    if (narrow) sidebarPanelRef.current?.collapse();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [narrow, manifest === null]);
   const shareRef = useRef(null);
   const [editorFontSize, setEditorFontSize] = useState(() => {
     const saved = Number(localStorage.getItem('quireloop:editor-font-size'));
@@ -178,12 +231,68 @@ export default function ProjectView({ projectId, onBack, user }) {
   const lastSeenChatIdRef = useRef(localStorage.getItem(`quireloop:chat-seen:${projectId}`) || null);
 
   useEffect(() => {
-    api.getProject(projectId).then((m) => {
-      setManifest(m);
-      const textFile = m.files.find((f) => ['tex', 'bib', 'cls', 'sty'].includes(f.type));
-      if (textFile) setActivePath(textFile.path);
-    });
+    api
+      .getProject(projectId)
+      .then((m) => {
+        setManifest(m);
+        const textFile = m.files.find((f) => f.path === m.mainFile) ?? m.files.find((f) => TEXT_TYPES.includes(f.type));
+        if (textFile) setActivePath(textFile.path);
+      })
+      .catch((err) => leaveProject(err.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
+
+  function leaveProject(reason) {
+    onBack(reason);
+  }
+
+  // Co-authors add, rename and delete files, and an owner can change what
+  // this person may do. None of that used to reach an open tab until it was
+  // reloaded: the file list went stale and a new role never showed.
+  useEffect(() => {
+    let cancelled = false;
+    async function poll() {
+      if (document.hidden) return;
+      try {
+        const [m, who] = await Promise.all([api.getProject(projectId), api.presence(projectId).catch(() => ({}))]);
+        if (cancelled) return;
+        setManifest(m);
+        setPresence((current) => (JSON.stringify(current) === JSON.stringify(who) ? current : who));
+      } catch (err) {
+        if (cancelled) return;
+        if (err.status === 403) leaveProject('You no longer have access to that project.');
+        else if (err.status === 404) leaveProject('That project was deleted.');
+      }
+    }
+    const timer = setInterval(poll, MANIFEST_POLL_MS);
+    document.addEventListener('visibilitychange', poll);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  // The open file went away under this tab (someone renamed or deleted it).
+  useEffect(() => {
+    if (!manifest || !activePath) return;
+    if (manifest.files.some((f) => f.path === activePath)) return;
+    const moved = movedRef.current;
+    if (moved?.from === activePath && manifest.files.some((f) => f.path === moved.to)) {
+      movedRef.current = null;
+      setNotice({ text: `"${activePath}" was renamed to "${moved.to}".` });
+      setActivePath(moved.to);
+      // They were typing in it a moment ago; put the cursor back.
+      setTimeout(() => editorRef.current?.focus?.(), 150);
+      return;
+    }
+    const next = manifest.files.find((f) => f.path === manifest.mainFile) ?? manifest.files.find((f) => TEXT_TYPES.includes(f.type));
+    setNotice({ text: `"${activePath}" was renamed or deleted, so it was closed here.` });
+    setContent('');
+    setActivePath(next ? next.path : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [manifest?.files]);
 
   useEffect(() => {
     localStorage.setItem(AUTO_COMPILE_STORAGE_KEY, String(autoCompile));
@@ -255,6 +364,30 @@ export default function ProjectView({ projectId, onBack, user }) {
     applyDiagnosticsToEditor(compileResult.problems);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePath, compileResult]);
+
+  // Every \label in the paper, for \ref{} autocomplete. Asked again when the
+  // file list changes or another file is opened, which is when labels made in
+  // the file just left need to be known to the next one.
+  const [labels, setLabels] = useState([]);
+  useEffect(() => {
+    if (!manifest) return undefined;
+    let cancelled = false;
+    api
+      .searchProject(projectId, '\\label{')
+      .then((res) => {
+        if (cancelled) return;
+        const found = [];
+        for (const match of res.matches ?? []) {
+          for (const m of (match.preview ?? '').matchAll(/\\label\{([^}]+)\}/g)) found.push({ label: m[1], file: match.file });
+        }
+        setLabels(found);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, manifest?.files, activePath]);
 
   // Powers \cite{} autocomplete — re-parsed whenever the project's file
   // list changes (a .bib was added, removed, or the active one saved a new
@@ -422,6 +555,11 @@ export default function ProjectView({ projectId, onBack, user }) {
   }, [showChat, chatMessages, projectId]);
 
   const isViewer = manifest?.yourRole === 'viewer';
+  const activeFile = manifest?.files.find((f) => f.path === activePath);
+  // Figures and PDFs are shown, not opened as text: as text they came back
+  // from the first save as garbage.
+  const showsPreview = Boolean(activePath) && (activeFile?.type === 'image' || notText.has(activePath));
+  const showsEditor = Boolean(activePath) && !showsPreview;
   const texFiles = useMemo(
     () => (manifest?.files ?? []).filter((f) => f.path.endsWith('.tex')).map((f) => f.path).sort(),
     [manifest?.files]
@@ -452,6 +590,7 @@ export default function ProjectView({ projectId, onBack, user }) {
     if (f.path === activePath) return;
     setInitialLine(null);
     setContent('');
+    setCollabStatus('connecting');
     setActivePath(f.path);
   }
 
@@ -459,49 +598,131 @@ export default function ProjectView({ projectId, onBack, user }) {
     setManifest(await api.getProject(projectId));
   }
 
-  async function handleUpload(file) {
-    await api.uploadFile(projectId, file);
-    await refreshManifest();
+  // A file action that fails says so. These used to fail without a word: the
+  // dialog closed and nothing had happened.
+  async function fileAction(run) {
+    try {
+      await run();
+    } catch (err) {
+      setNotice({ text: err.message, error: true });
+      await refreshManifest().catch(() => {});
+    }
   }
 
-  async function handleCreate(name) {
-    await api.writeFile(projectId, name, '');
-    await refreshManifest();
-    setInitialLine(null);
+  const handleUpload = (file, folder) =>
+    fileAction(async () => {
+      await api.uploadFile(projectId, file, folder);
+      await refreshManifest();
+    });
+
+  const handleCreate = (name) =>
+    fileAction(async () => {
+      await api.createFile(projectId, name);
+      await refreshManifest();
+      setInitialLine(null);
+      setContent('');
+      setActivePath(name);
+    });
+
+  const handleCreateFolder = (path) =>
+    fileAction(async () => {
+      await api.createFolder(projectId, path);
+      await refreshManifest();
+    });
+
+  const handleRename = (oldPath, newPath) =>
+    fileAction(async () => {
+      await api.renameFile(projectId, oldPath, newPath);
+      const moved =
+        activePath === oldPath ? newPath : activePath?.startsWith(`${oldPath}/`) ? newPath + activePath.slice(oldPath.length) : null;
+      // Before the new list arrives, so the open file follows its new name
+      // instead of being reported as gone.
+      if (moved) setActivePath(moved);
+      await refreshManifest();
+    });
+
+  function openAnotherIfGone(updated, gone) {
+    if (!gone) return;
+    const next = updated.files.find((f) => f.path === updated.mainFile) ?? updated.files.find((f) => TEXT_TYPES.includes(f.type));
     setContent('');
-    setActivePath(name);
+    setActivePath(next ? next.path : null);
   }
 
-  async function handleCreateFolder(path) {
-    await api.createFolder(projectId, path);
-    await refreshManifest();
-  }
+  const handleDelete = (path) =>
+    fileAction(async () => {
+      const wasOpen = path === activePath;
+      if (wasOpen) setActivePath(null);
+      await api.deleteFile(projectId, path);
+      const updated = await api.getProject(projectId);
+      setManifest(updated);
+      openAnotherIfGone(updated, wasOpen);
+    });
 
-  async function handleRename(oldPath, newPath) {
-    await api.renameFile(projectId, oldPath, newPath);
-    await refreshManifest();
-    if (oldPath === activePath) setActivePath(newPath);
-  }
+  const handleDeleteMany = (paths) =>
+    fileAction(async () => {
+      const wasOpen = Boolean(activePath) && paths.some((p) => activePath === p || activePath.startsWith(`${p}/`));
+      if (wasOpen) setActivePath(null);
+      const updated = await api.deleteFiles(projectId, paths);
+      setManifest(updated);
+      openAnotherIfGone(updated, wasOpen);
+    });
 
-  async function handleDelete(path) {
-    await api.deleteFile(projectId, path);
-    const updated = await api.getProject(projectId);
-    setManifest(updated);
-    if (path === activePath) {
-      const next = updated.files.find((f) => ['tex', 'bib', 'cls', 'sty'].includes(f.type));
-      setContent('');
-      setActivePath(next ? next.path : null);
+  // What the editor reports when the server closes the open file for a reason.
+  function handleFileGone(movedTo, unsent) {
+    if (movedTo) {
+      movedRef.current = { from: activePathRef.current, to: movedTo };
+      if (unsent) carryOverRef.current = { path: movedTo, update: unsent };
     }
+    else {
+      // Deleted here in the app, the file list says so a moment later. If it
+      // was removed on the server's disk by something else it stays listed,
+      // and a dead editor with no explanation is all the person would see.
+      const path = activePathRef.current;
+      setNotice({ text: `"${path}" is no longer on the server, so it was closed here.`, error: true });
+    }
+    refreshManifest().catch(() => {});
+    // The editor is told just before the rename happens, so the first look
+    // can still show the old name.
+    setTimeout(() => refreshManifest().catch(() => {}), 400);
   }
 
-  async function handleDeleteMany(paths) {
-    const updated = await api.deleteFiles(projectId, paths);
-    setManifest(updated);
-    if (activePath && !updated.files.some((f) => f.path === activePath)) {
-      const next = updated.files.find((f) => ['tex', 'bib', 'cls', 'sty'].includes(f.type));
-      setContent('');
-      setActivePath(next ? next.path : null);
+  function handleAccessChanged() {
+    api
+      .getProject(projectId)
+      .then((m) => {
+        setManifest(m);
+        setNotice({ text: m.yourRole === 'viewer' ? 'The owner changed your access: you can now read this project but not edit it.' : 'The owner changed your access: you can now edit this project.' });
+        setEditorEpoch((n) => n + 1);
+      })
+      .catch(() => leaveProject('You no longer have access to that project.'));
+  }
+
+  function handleAccessLost() {
+    api
+      .getProject(projectId)
+      // Still allowed in (the sign-in was ended elsewhere and renewed, say).
+      .then(() => setEditorEpoch((n) => n + 1))
+      .catch((err) => leaveProject(err.status === 404 ? 'That project was deleted.' : 'You no longer have access to that project.'));
+  }
+
+  // The file's history was replaced on the server (a version was restored).
+  // `unsent` is what was typed here and never reached the server.
+  function handleRoomReset(unsent) {
+    const path = activePathRef.current;
+    if (unsent) {
+      setNotice({
+        text: `"${path}" was replaced on the server while you had changes that had not been sent.`,
+        download: { name: path.split('/').pop(), text: unsent },
+        error: true,
+      });
     }
+    api
+      .getProject(projectId)
+      .then((m) => {
+        setManifest(m);
+        setEditorEpoch((n) => n + 1);
+      })
+      .catch(() => {});
   }
 
   // After a pull, the manifest (file list) needs a fresh fetch — the
@@ -512,11 +733,7 @@ export default function ProjectView({ projectId, onBack, user }) {
   async function handlePulled() {
     const updated = await api.getProject(projectId);
     setManifest(updated);
-    if (activePath && !updated.files.some((f) => f.path === activePath)) {
-      const next = updated.files.find((f) => ['tex', 'bib', 'cls', 'sty'].includes(f.type));
-      setContent('');
-      setActivePath(next ? next.path : null);
-    }
+    openAnotherIfGone(updated, Boolean(activePath) && !updated.files.some((f) => f.path === activePath));
   }
 
   // Maps the compile's flat problem list down to the currently-open file
@@ -863,7 +1080,7 @@ export default function ProjectView({ projectId, onBack, user }) {
     const stillExists = updated.files.some((f) => f.path === activePath);
     const nextPath = stillExists
       ? activePath
-      : updated.files.find((f) => ['tex', 'bib', 'cls', 'sty'].includes(f.type))?.path ?? null;
+      : updated.files.find((f) => TEXT_TYPES.includes(f.type))?.path ?? null;
     setActivePath(nextPath);
     await refreshVersions();
     // Shows the restored paper rather than an empty preview.
@@ -927,10 +1144,17 @@ export default function ProjectView({ projectId, onBack, user }) {
         <strong className="workspace-title" title={manifest?.name}>
           {manifest?.name}
         </strong>
-        <span className={`status-pill ${collabStatus}`} title={STATUS_LABEL[collabStatus] ?? collabStatus}>
-          <i />
-          <span>{STATUS_LABEL[collabStatus] ?? collabStatus}</span>
-        </span>
+        {showsEditor && (
+          <span
+            className={`status-pill${STATUS_OK.has(collabStatus) ? ' synced' : ''}${STATUS_PROBLEM.has(collabStatus) ? ' problem' : ''}`}
+            title={collabStatus === 'save-failed' && saveError ? `Not saved: ${saveError}. Your text is kept in this browser; the server keeps trying.` : STATUS[collabStatus]?.[1]}
+            role="status"
+            aria-live="polite"
+          >
+            <i />
+            <span>{collabStatus === 'save-failed' && saveError ? `Not saved: ${saveError}` : STATUS[collabStatus]?.[0] ?? collabStatus}</span>
+          </span>
+        )}
         {syncState && SYNC_LABEL[syncState] && (
           <span className={`status-pill ${syncState === 'online' ? 'synced' : ''}`}>
             <i />
@@ -1159,8 +1383,9 @@ export default function ProjectView({ projectId, onBack, user }) {
       </div>
       <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
         <PanelGroup
+          key={narrow ? 'narrow' : 'wide'}
           direction="horizontal"
-          autoSaveId="quireloop-workspace"
+          autoSaveId={narrow ? 'quireloop-workspace-narrow' : 'quireloop-workspace'}
           className={draggingSplit ? '' : 'panels-animate'}
           style={{ flex: 1, minWidth: 0, minHeight: 0 }}
         >
@@ -1168,9 +1393,9 @@ export default function ProjectView({ projectId, onBack, user }) {
           ref={sidebarPanelRef}
           id="sidebar"
           order={1}
-          defaultSize={17}
-          minSize={11}
-          maxSize={35}
+          defaultSize={narrow ? 60 : 17}
+          minSize={narrow ? 40 : 11}
+          maxSize={narrow ? 85 : 35}
           collapsible
           onCollapse={() => setSidebarOpen(false)}
           onExpand={() => setSidebarOpen(true)}
@@ -1190,6 +1415,8 @@ export default function ProjectView({ projectId, onBack, user }) {
                 files={manifest.files}
                 activePath={activePath}
                 readOnly={isViewer}
+                presence={presence}
+                currentUserId={user?.id}
                 onSelect={handleSelectFile}
                 onUpload={handleUpload}
                 onCreate={handleCreate}
@@ -1210,13 +1437,31 @@ export default function ProjectView({ projectId, onBack, user }) {
         <PanelResizeHandle className="split-handle" onDragging={setDraggingSplit} />
         <Panel id="workspace" order={2} minSize={40}>
         <PanelGroup
-          direction="horizontal"
-          autoSaveId="quireloop-editor-pdf-split"
+          key={narrow ? 'stacked' : 'side-by-side'}
+          direction={narrow ? 'vertical' : 'horizontal'}
+          autoSaveId={narrow ? 'quireloop-editor-pdf-stacked' : 'quireloop-editor-pdf-split'}
           style={{ flex: 1, minWidth: 0, minHeight: 0 }}
         >
           <Panel defaultSize={55} minSize={20}>
             <div style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
-              {activePath && (
+              {notice && (
+                <div className={`workspace-notice${notice.error ? ' error' : ''}`} role="alert">
+                  <span>{notice.text}</span>
+                  {notice.download && (
+                    <a
+                      className="link-button"
+                      download={notice.download.name}
+                      href={`data:text/plain;charset=utf-8,${encodeURIComponent(notice.download.text)}`}
+                    >
+                      Download your version
+                    </a>
+                  )}
+                  <button className="link-button" onClick={() => setNotice(null)} aria-label="Dismiss this message">
+                    Dismiss
+                  </button>
+                </div>
+              )}
+              {showsEditor && (
                 <InsertToolbar
                   editor={editorRef}
                   readOnly={isViewer}
@@ -1232,10 +1477,17 @@ export default function ProjectView({ projectId, onBack, user }) {
                 </div>
               )}
               <div style={{ flex: 1, minHeight: 0, '--editor-font-size': `${editorFontSize}px` }}>
-                {activePath && (
+                {showsPreview && <FilePreview projectId={projectId} path={activePath} />}
+                {!activePath && manifest && (
+                  <div className="empty-state">
+                    <p>No file is open.</p>
+                    <p>{isViewer ? 'Pick a file from the list on the left.' : 'Pick a file from the list on the left, or make a new one there.'}</p>
+                  </div>
+                )}
+                {showsEditor && (
                   <Editor
                     ref={editorRef}
-                    key={`${activePath}:${manifest?.collabGeneration ?? 0}`}
+                    key={`${activePath}:${manifest?.collabGeneration ?? 0}:${editorEpoch}`}
                     projectId={projectId}
                     filePath={activePath}
                     collabGeneration={manifest?.collabGeneration ?? 0}
@@ -1248,10 +1500,19 @@ export default function ProjectView({ projectId, onBack, user }) {
                     vimMode={vimMode}
                     suggestMode={suggestMode && !isViewer}
                     onChange={handleEditorChange}
-                    onStatus={setCollabStatus}
-                    onRoomReset={() => api.getProject(projectId).then(setManifest)}
+                    onStatus={(state, detail) => {
+                      setCollabStatus(state);
+                      setSaveError(detail ?? null);
+                    }}
+                    onRoomReset={handleRoomReset}
+                    onFileGone={handleFileGone}
+                    carryOverRef={carryOverRef}
+                    onAccessChanged={handleAccessChanged}
+                    onAccessLost={handleAccessLost}
+                    onNotText={() => setNotText((current) => new Set(current).add(activePath))}
                     onJumpToPdf={jumpToPdfAtLine}
                     bibEntries={bibEntries}
+                    labels={labels}
                     onCollabHandles={setCollabHandles}
                     onSelectionChange={setSelectionNonEmpty}
                     onSuggestedChange={handleSuggestedChange}

@@ -47,6 +47,7 @@ function HomeDirField({ user, onSaved }) {
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && dirty && save()}
           placeholder={derived || 'none'}
+          aria-label={`Server folder for ${user.email}`}
           style={{ flex: 1, padding: 4, fontSize: 12, fontFamily: 'monospace' }}
         />
         {dirty && (
@@ -64,6 +65,14 @@ function HomeDirField({ user, onSaved }) {
             : derived
               ? 'detected automatically'
               : 'no server folder — this member sees no "Open a Folder" button'}
+          {!user.homeDir && !derived && user.suggestedHomeDir && (
+            <>
+              {' · '}
+              <button type="button" className="link-button" style={{ fontSize: 11 }} onClick={() => setValue(user.suggestedHomeDir)}>
+                Use {user.suggestedHomeDir}
+              </button>
+            </>
+          )}
         </span>
       )}
     </div>
@@ -401,7 +410,7 @@ function AssistantSection() {
             type="password"
             value={key}
             onChange={(e) => setKey(e.target.value)}
-            placeholder="sk-ant-…"
+            placeholder="sk-ant-…" aria-label="sk-ant-…"
             style={{ flex: 1, padding: 6, fontSize: 12 }}
           />
           <button type="submit" disabled={busy || !key.trim()} style={{ fontSize: 12 }}>
@@ -441,13 +450,13 @@ function AssistantSection() {
         <input
           value={ollamaBaseUrl}
           onChange={(e) => setOllamaBaseUrl(e.target.value)}
-          placeholder="http://localhost:11434"
+          placeholder="http://localhost:11434" aria-label="http://localhost:11434"
           style={{ padding: 6, fontSize: 12 }}
         />
         <input
           value={ollamaModel}
           onChange={(e) => setOllamaModel(e.target.value)}
-          placeholder="Default model (optional; members choose from a list)"
+          placeholder="Default model (optional; members choose from a list)" aria-label="Default model (optional; members choose from a list)"
           style={{ padding: 6, fontSize: 12 }}
         />
         <button type="submit" disabled={busy} style={{ fontSize: 12 }}>
@@ -482,8 +491,9 @@ export default function AdminPanel({ user, onClose }) {
         onClick={(e) => e.stopPropagation()}
         className="pop-in"
         style={{
-          width: 480,
-          maxWidth: '90vw',
+          width: 860,
+          maxWidth: '94vw',
+          overflowX: 'auto',
           maxHeight: '80vh',
           overflowY: 'auto',
           padding: 20,

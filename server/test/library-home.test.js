@@ -93,6 +93,19 @@ test("one member cannot browse another member's home", async () => {
   assert.ok(!res.body.includes('draft.tex'), "one member's files leaked to another");
 });
 
+test('an address someone chose at sign-up does not hand them the matching server account', async () => {
+  // priya@anywhere signs up on her own (open signup, an invite, a share
+  // link). Nothing shows she is the unix user "priya", so the folder is not
+  // hers until an admin says so. Only the first account, the person who
+  // installed the server, gets the convention unasked.
+  const { cookie } = await signup(app, 'priya@somewhere-else.example');
+  const body = (await roots(cookie)).json();
+  assert.equal(body.roots.length, 0, 'a self-chosen address opened /home/priya');
+  const res = await browse(cookie, path.join(homeBase, 'priya', 'private'));
+  assert.equal(res.statusCode, 404);
+  assert.ok(!res.body.includes('draft.tex'));
+});
+
 test('a member with no matching home gets no roots, and no way in', async () => {
   const { cookie } = await signup(app, 'nobody@example.com');
   const body = (await roots(cookie)).json();

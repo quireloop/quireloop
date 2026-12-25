@@ -114,7 +114,10 @@ export async function sandboxCommand(projectPath, argv) {
   const cwd = await fs.realpath(projectPath);
   const useSandbox = COMPILE_SANDBOX_MODE !== 'off' && (await sandboxAvailable());
   if (!useSandbox && COMPILE_SANDBOX_MODE === 'required') {
-    throw new Error('Compiling is switched off: the compile sandbox is required but bubblewrap cannot run on this server.');
+    throw new Error(
+      'Compiling is switched off: this server requires the compile sandbox, and the sandbox (bubblewrap) cannot start here. ' +
+        'Whoever runs the server will find the fix under "What a compile may touch" in docs/install-server.md.'
+    );
   }
 
   const env = cleanEnv();

@@ -5,6 +5,7 @@ import { getSettings } from '../lib/settings.js';
 import { findUserById } from '../lib/auth.js';
 import * as anthropicProvider from '../lib/assistantProviders/anthropic.js';
 import * as ollamaProvider from '../lib/assistantProviders/ollama.js';
+import { normalizeOllamaUrl } from '../lib/ollamaUrl.js';
 import * as openaiProvider from '../lib/assistantProviders/openai.js';
 import * as geminiProvider from '../lib/assistantProviders/gemini.js';
 
@@ -33,7 +34,7 @@ function fromUser(ua) {
     return { provider: 'anthropic', anthropicApiKey: ua.anthropicApiKey, model: ua.anthropicModel || DEFAULT_ASSISTANT_MODEL };
   }
   if (ua?.provider === 'ollama' && ua.ollamaBaseUrl) {
-    return { provider: 'ollama', ollamaBaseUrl: ua.ollamaBaseUrl, model: ua.ollamaModel || '' };
+    return { provider: 'ollama', ollamaBaseUrl: ua.ollamaBaseUrl, model: ua.ollamaModel || '', memberSupplied: true };
   }
   if (ua?.provider === 'openai' && ua.openaiApiKey) {
     return { provider: 'openai', openaiApiKey: ua.openaiApiKey, model: ua.openaiModel || '' };
@@ -135,14 +136,16 @@ export default async function assistantRoutes(app) {
   // Fills the model list in Account settings before anything is saved.
   app.post('/api/assistant/ollama-models', { preHandler: requireAuth }, async (req, reply) => {
     const settings = await getSettings();
-    const baseUrl = req.body?.baseUrl || process.env.QUIRELOOP_OLLAMA_BASE_URL || settings.ollamaBaseUrl || '';
+    const typed = req.body?.baseUrl;
+    const baseUrl = typed || process.env.QUIRELOOP_OLLAMA_BASE_URL || settings.ollamaBaseUrl || '';
+    if (!baseUrl) return reply.code(400).send({ error: 'enter the address of an Ollama server' });
     try {
-      if (!/^https?:$/.test(new URL(baseUrl).protocol)) throw new Error('bad scheme');
-    } catch {
-      return reply.code(400).send({ error: 'enter the address of an Ollama server' });
+      normalizeOllamaUrl(baseUrl, { memberSupplied: Boolean(typed) });
+    } catch (err) {
+      return reply.code(400).send({ error: err.message });
     }
     try {
-      return { models: await ollamaProvider.listModels({ ollamaBaseUrl: baseUrl }) };
+      return { models: await ollamaProvider.listModels({ ollamaBaseUrl: baseUrl, memberSupplied: Boolean(typed) }) };
     } catch {
       return reply.code(502).send({ error: `no Ollama server answered at ${baseUrl}` });
     }

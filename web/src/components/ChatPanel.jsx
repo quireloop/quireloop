@@ -68,7 +68,7 @@ export default function ChatPanel({ messages, currentUserId, onSend, onClose }) 
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Message the project…"
+          placeholder="Message the project…" aria-label="Message the project…"
           style={{ flex: 1, fontSize: 12, padding: 6 }}
         />
         <button type="submit" style={{ fontSize: 12 }}>

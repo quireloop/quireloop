@@ -56,20 +56,20 @@ function ImportFromGit({ onClose, onImported }) {
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="Project name (optional)"
+          placeholder="Project name (optional)" aria-label="Project name (optional)"
           style={{ padding: 8 }}
         />
         <input
           value={gitUrl}
           onChange={(e) => setGitUrl(e.target.value)}
-          placeholder="https://example.org/your-project.git"
+          placeholder="https://example.org/your-project.git" aria-label="https://example.org/your-project.git"
           style={{ padding: 8 }}
           required
         />
         <input
           value={token}
           onChange={(e) => setToken(e.target.value)}
-          placeholder="Git token"
+          placeholder="Git token" aria-label="Git token"
           type="password"
           style={{ padding: 8 }}
         />
@@ -82,8 +82,10 @@ function ImportFromGit({ onClose, onImported }) {
   );
 }
 
-export default function Dashboard({ onOpen, user, onLogout, onUserUpdate }) {
-  const [projects, setProjects] = useState([]);
+export default function Dashboard({ onOpen, user, onLogout, onUserUpdate, notice, onDismissNotice }) {
+  // null until the first answer, so "No projects yet" is not shown to someone
+  // whose list simply has not arrived.
+  const [projects, setProjects] = useState(null);
   const [templates, setTemplates] = useState([]);
   const [newName, setNewName] = useState('');
   const [templateId, setTemplateId] = useState('blank');
@@ -202,12 +204,12 @@ export default function Dashboard({ onOpen, user, onLogout, onUserUpdate }) {
   return (
     <div style={{ position: 'relative', minHeight: '100vh' }}>
       <div style={{ position: 'relative', zIndex: 1, maxWidth: 720, margin: '40px auto', padding: '0 16px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="dashboard-header">
         <h1 style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <Logo size={32} />
           Quireloop
         </h1>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, position: 'relative' }}>
+        <div className="dashboard-account">
           {user?.role === 'admin' && (
             <button onClick={() => setShowAdmin(true)} style={{ fontSize: 13, height: 32 }}>
               Admin
@@ -229,16 +231,28 @@ export default function Dashboard({ onOpen, user, onLogout, onUserUpdate }) {
       </div>
       {showAdmin && <AdminPanel user={user} onClose={() => setShowAdmin(false)} />}
       {isOwnComputer && user?.role === 'admin' && <ServerLinkPanel onChange={handleLinkChange} />}
-      {error && <p style={{ color: 'crimson' }}>{error}</p>}
+      {notice && (
+        <div className="workspace-notice" role="status" style={{ marginBottom: 12, borderRadius: 8 }}>
+          <span>{notice}</span>
+          <button type="button" onClick={onDismissNotice}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {error && (
+        <p role="alert" style={{ color: 'var(--danger)' }}>
+          {error}
+        </p>
+      )}
 
-      <form onSubmit={handleCreate} style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+      <form onSubmit={handleCreate} className="dashboard-create">
         <input
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
-          placeholder="New project name"
+          placeholder="New project name" aria-label="New project name"
           style={{ flex: 1, padding: 8 }}
         />
-        <select value={templateId} onChange={(e) => setTemplateId(e.target.value)} style={{ padding: 8 }}>
+        <select aria-label="Template" value={templateId} onChange={(e) => setTemplateId(e.target.value)} style={{ padding: 8 }}>
           {templates.map((t) => (
             <option key={t.id} value={t.id}>
               {t.label}
@@ -289,10 +303,14 @@ export default function Dashboard({ onOpen, user, onLogout, onUserUpdate }) {
       )}
 
       <div style={{ display: 'grid', gap: 12 }}>
-        {projects.map((p) => (
+        {(projects ?? []).map((p) => (
           <div key={p.id} className="project-card" onClick={() => onOpen(p.id)}>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <strong>{p.name}</strong>
+              {/* A real link: reachable by Tab, opens with Enter, and can be
+                  opened in a new tab or copied like any other. */}
+              <a className="project-name" href={`#/project/${p.id}`} onClick={(e) => e.stopPropagation()}>
+                {p.name}
+              </a>
               {p.ownerId !== user?.id && (
                 <span
                   style={{
@@ -367,7 +385,10 @@ export default function Dashboard({ onOpen, user, onLogout, onUserUpdate }) {
             )}
           </div>
         ))}
-        {projects.length === 0 && <p style={{ color: 'var(--text-muted)' }}>No projects yet.</p>}
+        {projects === null && !error && <p style={{ color: 'var(--text-muted)' }}>Loading your projects…</p>}
+        {projects?.length === 0 && (
+          <p style={{ color: 'var(--text-muted)' }}>No projects yet. Name one above and press New Project, or import one.</p>
+        )}
       </div>
       <div style={{ textAlign: 'center', marginTop: 32, fontSize: 12, color: 'var(--text-muted)' }}>
         Quireloop, built by{' '}

@@ -934,3 +934,288 @@ kbd {
   color: var(--text-muted);
   white-space: nowrap;
 }
+
+/* ---- Connection and save state ---- */
+
+/* A problem state must not rely on the dot's colour alone. */
+.status-pill.problem {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.status-pill.problem i {
+  background: var(--danger);
+}
+
+.workspace-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.workspace-notice > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.workspace-notice.error {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+  color: var(--text-muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.empty-state p {
+  margin: 4px 0;
+}
+
+.empty-state p:first-child {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.file-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 16px;
+  overflow: auto;
+  background: var(--pdf-bg);
+}
+
+.file-preview img {
+  max-width: 100%;
+  min-height: 0;
+  flex: 0 1 auto;
+  object-fit: contain;
+  background: #fff;
+  box-shadow: var(--shadow-soft);
+}
+
+.file-preview p {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* ---- File tree ---- */
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding-right: 4px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.tree-row:hover {
+  background: var(--control);
+}
+
+.tree-row.active {
+  background: var(--accent-bg);
+}
+
+.tree-row input[type='checkbox'] {
+  flex-shrink: 0;
+  margin: 0;
+}
+
+.tree-name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  text-align: left;
+}
+
+.tree-name:hover {
+  background: transparent;
+}
+
+.tree-name:active:not(:disabled) {
+  transform: none;
+}
+
+.tree-name > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-row.active .tree-name {
+  font-weight: 600;
+}
+
+.tree-row.folder .tree-name {
+  color: var(--text-muted);
+}
+
+.tree-caret {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 10px;
+  font-size: 8px;
+  transition: transform 120ms ease;
+}
+
+.tree-caret.open {
+  transform: rotate(90deg);
+}
+
+/* Hidden until the row is hovered or something in it has keyboard focus, so
+   the list stays calm but every action is still reachable by Tab. */
+.tree-action {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+}
+
+.tree-row:hover .tree-action,
+.tree-row:focus-within .tree-action {
+  opacity: 1;
+}
+
+.tree-action.danger:hover {
+  color: var(--danger);
+}
+
+@media (hover: none) {
+  .tree-action {
+    opacity: 1;
+  }
+}
+
+.tree-presence {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.tree-presence i {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  margin-left: -3px;
+  padding: 0 3px;
+  border: 1px solid var(--panel-bg);
+  border-radius: 8px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.tree-empty {
+  margin: 12px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* ---- Projects page ---- */
+
+.dashboard-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dashboard-account {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dashboard-account > button {
+  white-space: nowrap;
+}
+
+.dashboard-create {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.dashboard-create > input {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 8px;
+}
+
+.project-name {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.project-name:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 560px) {
+  .project-card {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 560px) {
+  /* Two rows instead of buttons pushed off the right edge. */
+  .workspace-toolbar {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding: 4px 6px;
+  }
+
+  .toolbar-actions {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 560px) {
+  .dashboard-create > input {
+    flex-basis: 100%;
+  }
+}

@@ -8,115 +8,118 @@ function foldersAbove(filePath) {
   return parts.map((_, i) => parts.slice(0, i + 1).join('/'));
 }
 
-function FolderNode({ node, activePath, dirty, collapsed, onToggle, depth, readOnly, selected, onToggleSelect, ...handlers }) {
-  const isCollapsed = collapsed.has(node.path);
+// Who else has a file open, as initials beside its name.
+function Presence({ people }) {
+  if (!people?.length) return null;
+  const label = `Open now: ${people.map((p) => p.email).join(', ')}`;
   return (
-    <div>
-      <div
-        style={{
-          padding: '6px 8px',
-          paddingLeft: 8 + depth * 14,
-          fontSize: 13,
-          fontWeight: 600,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 4,
-        }}
-      >
+    <span className="tree-presence" title={label} aria-label={label}>
+      {people.slice(0, 3).map((p) => (
+        <i key={p.userId}>{p.email.slice(0, 1).toUpperCase()}</i>
+      ))}
+      {people.length > 3 && <i>+{people.length - 3}</i>}
+    </span>
+  );
+}
+
+function FolderNode({ node, collapsed, onToggle, depth, ...rest }) {
+  const { readOnly, selected, onToggleSelect, onRename, presence, currentUserId } = rest;
+  const isCollapsed = collapsed.has(node.path);
+  // A closed folder still says somebody is working inside it.
+  const inside = new Map();
+  if (isCollapsed) {
+    for (const [filePath, people] of Object.entries(presence ?? {})) {
+      if (!filePath.startsWith(`${node.path}/`)) continue;
+      for (const person of people) if (person.userId !== currentUserId) inside.set(person.userId, person);
+    }
+  }
+
+  async function handleRename(e) {
+    e.stopPropagation();
+    const name = await promptDialog({ title: 'Rename or move folder', defaultValue: node.path, confirmLabel: 'Rename' });
+    if (name && name !== node.path) onRename(node.path, name.replace(/\/+$/, ''));
+  }
+
+  return (
+    <div role="group" aria-label={node.name}>
+      <div className="tree-row folder" style={{ paddingLeft: 8 + depth * 14 }}>
         {!readOnly && (
           <input
             type="checkbox"
             checked={selected.has(node.path)}
             onChange={() => onToggleSelect(node.path)}
-            onClick={(e) => e.stopPropagation()}
-            style={{ margin: 0 }}
+            aria-label={`Select folder ${node.path}`}
           />
         )}
-        <span onClick={() => onToggle(node.path)} style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, flex: 1 }}>
-          <span>{isCollapsed ? '▶' : '▼'}</span> {node.name}/
-        </span>
+        <button className="tree-name" onClick={() => onToggle(node.path)} aria-expanded={!isCollapsed}>
+          <span aria-hidden="true" className={`tree-caret${isCollapsed ? '' : ' open'}`}>▶</span>
+          <span>{node.name}/</span>
+        </button>
+        <Presence people={[...inside.values()]} />
+        {!readOnly && (
+          <button className="tree-action" onClick={handleRename} title="Rename or move" aria-label={`Rename folder ${node.path}`}>
+            ✎
+          </button>
+        )}
       </div>
       {!isCollapsed &&
         node.children.map((child) =>
           child.type === 'folder' ? (
-            <FolderNode
-              key={child.path}
-              node={child}
-              activePath={activePath}
-              dirty={dirty}
-              collapsed={collapsed}
-              onToggle={onToggle}
-              depth={depth + 1}
-              readOnly={readOnly}
-              selected={selected}
-              onToggleSelect={onToggleSelect}
-              {...handlers}
-            />
+            <FolderNode key={child.path} node={child} collapsed={collapsed} onToggle={onToggle} depth={depth + 1} {...rest} />
           ) : (
-            <FileRow
-              key={child.path}
-              file={child}
-              activePath={activePath}
-              dirty={dirty}
-              depth={depth + 1}
-              readOnly={readOnly}
-              selected={selected}
-              onToggleSelect={onToggleSelect}
-              {...handlers}
-            />
+            <FileRow key={child.path} file={child} depth={depth + 1} {...rest} />
           )
         )}
     </div>
   );
 }
 
-function FileRow({ file, activePath, dirty, depth, readOnly, selected, onToggleSelect, onSelect, onRename, onDelete }) {
+function FileRow({ file, activePath, depth, readOnly, selected, presence, currentUserId, onToggleSelect, onSelect, onRename, onDelete }) {
   async function handleRename(e) {
     e.stopPropagation();
-    const name = await promptDialog({ title: 'Rename', defaultValue: file.path, confirmLabel: 'Rename' });
+    const name = await promptDialog({
+      title: 'Rename or move file',
+      message: 'Include a folder, like sections/intro.tex, to move it.',
+      defaultValue: file.path,
+      confirmLabel: 'Rename',
+    });
     if (name && name !== file.path) onRename(file.path, name);
   }
 
   async function handleDelete(e) {
     e.stopPropagation();
-    const confirmed = await confirmDialog({ title: `Delete ${file.path}?`, confirmLabel: 'Delete', danger: true });
+    const confirmed = await confirmDialog({
+      title: `Delete ${file.path}?`,
+      message: 'Anyone who has it open will see it close. An earlier version can bring it back.',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
     if (confirmed) onDelete(file.path);
   }
 
+  const others = (presence?.[file.path] ?? []).filter((p) => p.userId !== currentUserId);
+  const active = file.path === activePath;
+
   return (
-    <div
-      onClick={() => onSelect(file)}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 4,
-        padding: '6px 8px',
-        paddingLeft: 8 + depth * 14,
-        cursor: 'pointer',
-        borderRadius: 'var(--radius-sm)',
-        background: file.path === activePath ? 'var(--accent-bg)' : 'transparent',
-        fontSize: 13,
-      }}
-    >
+    <div className={`tree-row${active ? ' active' : ''}`} style={{ paddingLeft: 8 + depth * 14 }}>
       {!readOnly && (
         <input
           type="checkbox"
           checked={selected.has(file.path)}
           onChange={() => onToggleSelect(file.path)}
-          onClick={(e) => e.stopPropagation()}
-          style={{ margin: 0 }}
+          aria-label={`Select ${file.path}`}
         />
       )}
-      <span style={{ flex: 1, wordBreak: 'break-all' }}>
-        {file.name}
-        {file.path === activePath && dirty && <span title="Unsaved changes"> •</span>}
-      </span>
+      <button className="tree-name" onClick={() => onSelect(file)} aria-current={active ? 'true' : undefined} title={file.path}>
+        <span>{file.name}</span>
+      </button>
+      <Presence people={others} />
       {!readOnly && (
         <>
-          <button onClick={handleRename} title="Rename" style={{ fontSize: 11, padding: '1px 4px' }}>
+          <button className="tree-action" onClick={handleRename} title="Rename or move" aria-label={`Rename ${file.path}`}>
             ✎
           </button>
-          <button onClick={handleDelete} title="Delete" style={{ fontSize: 11, padding: '1px 4px', color: 'crimson' }}>
+          <button className="tree-action danger" onClick={handleDelete} title="Delete" aria-label={`Delete ${file.path}`}>
             ×
           </button>
         </>
@@ -128,8 +131,9 @@ function FileRow({ file, activePath, dirty, depth, readOnly, selected, onToggleS
 export default function FileTree({
   files,
   activePath,
-  dirty,
   readOnly,
+  presence,
+  currentUserId,
   onSelect,
   onUpload,
   onCreate,
@@ -171,14 +175,28 @@ export default function FileTree({
     });
   }
 
+  // Figures go to figures/, as they always have. Everything else (a .bib, a
+  // class file, a chapter) goes where LaTeX will look for it: the top of the
+  // project, or the one folder that is ticked.
+  function uploadFolder(file) {
+    const ticked = [...selected].filter((p) => files.some((f) => f.type === 'folder' ? f.path === p : f.path.startsWith(`${p}/`)));
+    if (ticked.length === 1) return ticked[0];
+    return /\.(png|jpe?g|gif|pdf|eps|svg|webp)$/i.test(file.name) ? 'figures' : '';
+  }
+
   async function handleFileChosen(e) {
     const chosen = Array.from(e.target.files ?? []);
     e.target.value = '';
-    for (const file of chosen) await onUpload(file);
+    for (const file of chosen) await onUpload(file, uploadFolder(file));
   }
 
   async function handleCreate() {
-    const name = await promptDialog({ title: 'New file', placeholder: 'section2.tex', confirmLabel: 'Create' });
+    const name = await promptDialog({
+      title: 'New file',
+      message: 'Include a folder, like sections/intro.tex, to put it in one.',
+      placeholder: 'section2.tex',
+      confirmLabel: 'Create',
+    });
     if (name) onCreate(name);
   }
 
@@ -192,7 +210,7 @@ export default function FileTree({
     setDragOver(false);
     if (readOnly) return;
     const dropped = Array.from(e.dataTransfer.files ?? []);
-    for (const file of dropped) await onUpload(file);
+    for (const file of dropped) await onUpload(file, uploadFolder(file));
   }
 
   async function handleDeleteSelected() {
@@ -217,6 +235,7 @@ export default function FileTree({
       }}
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
+      className="file-tree"
       style={{
         padding: 8,
         overflowY: 'auto',
@@ -228,7 +247,7 @@ export default function FileTree({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '4px 8px', gap: 4 }}>
           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{selected.size} selected</span>
           <div style={{ display: 'flex', gap: 4 }}>
-            <button onClick={handleDeleteSelected} style={{ fontSize: 12, padding: '2px 8px', color: 'crimson' }}>
+            <button onClick={handleDeleteSelected} style={{ fontSize: 12, padding: '2px 8px', color: 'var(--danger)' }}>
               Delete
             </button>
             <button onClick={() => setSelected(new Set())} style={{ fontSize: 12, padding: '2px 8px' }}>
@@ -257,43 +276,30 @@ export default function FileTree({
             multiple
             onChange={handleFileChosen}
             style={{ display: 'none' }}
-            accept=".png,.jpg,.jpeg,.pdf,.bib"
           />
         </div>
       )}
-      {tree.map((node) =>
-        node.type === 'folder' ? (
-          <FolderNode
-            key={node.path}
-            node={node}
-            activePath={activePath}
-            dirty={dirty}
-            collapsed={collapsed}
-            onToggle={toggleFolder}
-            depth={0}
-            readOnly={readOnly}
-            selected={selected}
-            onToggleSelect={toggleSelect}
-            onSelect={onSelect}
-            onRename={onRename}
-            onDelete={onDelete}
-          />
-        ) : (
-          <FileRow
-            key={node.path}
-            file={node}
-            activePath={activePath}
-            dirty={dirty}
-            depth={0}
-            readOnly={readOnly}
-            selected={selected}
-            onToggleSelect={toggleSelect}
-            onSelect={onSelect}
-            onRename={onRename}
-            onDelete={onDelete}
-          />
-        )
+      {tree.length === 0 && (
+        <p className="tree-empty">{readOnly ? 'This project has no files yet.' : 'No files yet. Make one, or drop files here.'}</p>
       )}
+      {tree.map((node) => {
+        const shared = {
+          activePath,
+          readOnly,
+          selected,
+          presence,
+          currentUserId,
+          onToggleSelect: toggleSelect,
+          onSelect,
+          onRename,
+          onDelete,
+        };
+        return node.type === 'folder' ? (
+          <FolderNode key={node.path} node={node} collapsed={collapsed} onToggle={toggleFolder} depth={0} {...shared} />
+        ) : (
+          <FileRow key={node.path} file={node} depth={0} {...shared} />
+        );
+      })}
     </div>
   );
 }

@@ -13,6 +13,9 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': 'http://localhost:4173',
+      // Live editing is a WebSocket; without this `npm run dev` shows every
+      // file as permanently offline.
+      '/ws': { target: 'ws://localhost:4173', ws: true },
     },
   },
 });

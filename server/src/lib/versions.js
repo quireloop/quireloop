@@ -5,6 +5,7 @@ import { nanoid } from 'nanoid';
 import { PROJECTS_INDEX_FILE } from '../config.js';
 import { assertInsideRoot, isPrivatePath, projectDir } from './storage.js';
 import { updateManifest } from './manifest.js';
+import * as collab from './collab.js';
 import { readJson, updateJson } from './jsonStore.js';
 
 const MAX_AUTO_SNAPSHOTS = 20;
@@ -107,11 +108,24 @@ async function readIndex(ownerId, projectId) {
   return readJson(indexPath(ownerId, projectId), []);
 }
 
+// The git repository and Quireloop's own records (comments, chat, the remote's
+// token, sync state, saved editing histories) are about the project, not a
+// state of the paper. They stay out of snapshots and are left alone by a
+// restore. They used to be copied both ways, so restoring an old version also
+// took the git history, the chat and every comment back to that day, and each
+// snapshot carried a copy of the git token.
+function isProjectRecord(name) {
+  const lower = name.toLowerCase();
+  return lower === '.git' || lower.startsWith('.quireloop');
+}
+
 async function copyProjectContents(fromDir, toDir, { keep = new Set() } = {}) {
   await fs.mkdir(toDir, { recursive: true });
   const entries = await fs.readdir(fromDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (SKIP_ENTRIES.has(entry.name) || keep.has(entry.name)) continue;
+    // Snapshots made before this rule still hold such entries; skipping them
+    // here as well keeps a restore from one of those from bringing them back.
+    if (SKIP_ENTRIES.has(entry.name) || keep.has(entry.name) || isProjectRecord(entry.name)) continue;
     await fs.cp(path.join(fromDir, entry.name), path.join(toDir, entry.name), { recursive: true });
   }
 }
@@ -270,9 +284,29 @@ export async function restoreVersion(ownerId, projectId, versionId) {
   const target = index.find((v) => v.id === versionId);
   if (!target) throw new Error('version not found');
 
+  // What people typed in the last moments is still only in memory, and belongs
+  // in the "Before restore" copy.
+  await collab.flushProject(ownerId, projectId);
+  return collab.withProjectLock(ownerId, projectId, () => replaceWithVersion(ownerId, projectId, target));
+}
+
+async function replaceWithVersion(ownerId, projectId, target) {
+  const versionId = target.id;
   // Safety net: the current (about-to-be-overwritten) state is itself
   // snapshotted first, so a restore is always reversible.
   await createSnapshot(ownerId, projectId, { label: 'Before restore', trigger: 'restore' });
+
+  // The order matters. The generation changes first, so an editor sent away in
+  // the next step already finds the new number when it asks, and opens a new
+  // local store instead of rejoining with the old text. Then every open file
+  // is closed and waited for, so no save still on its way can land on top of
+  // the restored files. Editors that come straight back wait for the lock
+  // this runs under, and open the restored text.
+  await updateManifest(ownerId, projectId, (current) => ({
+    ...current,
+    collabGeneration: (current.collabGeneration ?? 0) + 1,
+  }));
+  await collab.invalidateProject(ownerId, projectId);
 
   const dir = projectDir(ownerId, projectId);
   const src = path.join(versionsDir(ownerId, projectId), versionId);
@@ -297,19 +331,19 @@ export async function restoreVersion(ownerId, projectId, versionId) {
     const currentEntries = await fs.readdir(dir, { withFileTypes: true });
     for (const entry of currentEntries) {
       if (SKIP_ENTRIES.has(entry.name) || SNAPSHOT_BOOKKEEPING_ENTRIES.has(entry.name)) continue;
+      if (isProjectRecord(entry.name)) continue;
       await fs.rm(path.join(dir, entry.name), { recursive: true, force: true });
     }
     await copyProjectContents(src, dir, { keep: SNAPSHOT_BOOKKEEPING_ENTRIES });
   }
 
-  // Bump updatedAt (dashboard) and collabGeneration — the latter changes the
-  // room identity every live editor uses, so a restore can't be silently
-  // undone by an in-flight collaborative session resurrecting pre-restore
-  // content (see collab.invalidateProject, called by the route after this).
-  await updateManifest(ownerId, projectId, (current) => ({
-    ...current,
-    ...(restored ? { files: restored.files, mainFile: restored.mainFile, compiler: restored.compiler } : {}),
-    collabGeneration: (current.collabGeneration ?? 0) + 1,
-  }));
+  if (restored) {
+    await updateManifest(ownerId, projectId, (current) => ({
+      ...current,
+      files: restored.files,
+      mainFile: restored.mainFile,
+      compiler: restored.compiler,
+    }));
+  }
   return { ok: true };
 }

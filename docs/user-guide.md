@@ -161,9 +161,16 @@ To turn it off, use **Disable 2FA** (requires a valid current code).
 ### Changing your password
 
 Account settings → **Change password**. You must provide your current
-password. Other devices' sessions stay valid; log them out by changing the
-password again if a device is lost (or ask an admin to disable/re-enable
-your account, which kills all sessions).
+password. Every other browser signed in to your account is signed out at
+once, and any editor it had open is closed; the browser you changed it in
+carries on.
+
+### Signing out everywhere
+
+Account settings → **Sign out everywhere** ends every session of your
+account, this browser included, without changing the password. Use it after
+signing in on a shared or borrowed computer. Computers you linked for offline
+work stay linked; remove those under Linked computers.
 
 ---
 
@@ -357,12 +364,29 @@ appear in collaborators' editors within a fraction of a second, with each
 person's cursor and selection shown in their own color, labeled with their
 email.
 
-- The **sync indicator** next to the toolbar shows **Synced** or
-  **Offline — changes saved locally**. If your connection drops, keep
-  typing: edits are stored in your browser and merge automatically when
-  the connection returns. Conflicting concurrent edits merge without
-  losing either side (the editor uses CRDTs — there is no "locking" and
-  no "someone else saved first" error, ever).
+- The **status** beside the project name tells you where your text is:
+  - **Saved** — the server has written everything you typed to its disk.
+  - **Saving…** — your last changes are on their way; this lasts a second or
+    two after you stop typing.
+  - **Offline** / **Offline, not sent yet** (red) — no connection. Keep
+    typing: edits are stored in your browser and sent when the connection
+    returns. "Not sent yet" means your latest changes exist only in this
+    browser tab, so leave it open; closing it asks you first.
+  - **Not saved: …** (red) — the server received your text but could not
+    write it (a full disk, say). It keeps trying; tell whoever runs the server.
+  - **Closed** — the file was deleted, or your access changed; a banner above
+    the editor says which.
+- Conflicting concurrent edits merge without losing either side (the editor
+  uses CRDTs — there is no "locking" and no "someone else saved first" error,
+  ever).
+- The **file list** shows a coloured initial beside any file a co-author has
+  open right now, and on a closed folder if they are inside it.
+- If a co-author **renames** the file you are in, your editor follows it to
+  the new name. If they **delete** it, it closes with a note; an earlier
+  version in History can bring it back.
+- If the owner **changes your role** or removes you while you are in the
+  project, it takes effect immediately: the editor becomes read-only, or you
+  are returned to your projects with a note saying why.
 - **Recently edited by** — near the toolbar you'll see who has touched the
   currently open file recently.
 - Collaboration is per-file: two people can also work in *different* files

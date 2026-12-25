@@ -94,7 +94,9 @@ async function call(instance, method, route, body, raw = false) {
 function openEditor(instance, projectId, file, name) {
   const doc = new Y.Doc();
   const awareness = new awarenessProtocol.Awareness(doc);
-  awareness.setLocalStateField('user', { name });
+  // `tag` tells the cursors apart here. The name is not the tab's to choose:
+  // the server replaces it with the account the connection signed in as.
+  awareness.setLocalStateField('user', { name, tag: name });
   const ws = new WebSocket(`ws://127.0.0.1:${instance.port}/ws/${projectId}/${file}`, {
     headers: { cookie: instance.cookie },
   });
@@ -269,8 +271,12 @@ test('typing and cursors travel live between laptop and server', async () => {
   const onServer = openEditor(server, remoteId, 'main.tex', 'co-author');
   await until(() => onLaptop.text().length > 0 && onServer.text().length > 0, 'both load');
 
-  const names = (e) => [...e.awareness.getStates().values()].map((s) => s.user?.name);
+  const others = (e) => [...e.awareness.getStates()].filter(([id]) => id !== e.doc.clientID).map(([, s]) => s.user ?? {});
+  const names = (e) => others(e).map((u) => u.tag);
   await until(() => names(onServer).includes('me') && names(onLaptop).includes('co-author'), 'each sees the other');
+  // A cursor carries the account it belongs to, whatever name the tab sent.
+  assert.equal(others(onServer).find((u) => u.tag === 'me').name, 'a@lab.test');
+  assert.equal(others(onLaptop).find((u) => u.tag === 'co-author').name, 'a@lab.test');
 
   onLaptop.doc.getText('content').insert(0, 'L1 ');
   await until(() => onServer.text().startsWith('L1 '), 'laptop keystroke reaches server', 2000);

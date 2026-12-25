@@ -114,6 +114,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     unzip \
     ca-certificates \
+    bubblewrap \
   && rm -rf /var/lib/apt/lists/*
 
 # Non-root user — the container never needs root once TeX Live is
@@ -138,6 +139,13 @@ COPY --from=builder --chown=quireloop:quireloop /app/server/package.json ./serve
 # see docs/install-server.md's backup section. Mount a volume here.
 ENV QUIRELOOP_DATA_DIR=/data
 ENV PORT=4173
+# Anyone who can edit a paper decides what TeX runs, and this container holds
+# every project, so a compile must run inside the bubblewrap sandbox or not at
+# all. The sandbox needs the container started with deploy/docker-seccomp.json
+# (docker-compose.yml does that); without it compiling is refused with a
+# message saying so, rather than quietly running with access to everything.
+# "auto" brings back the old behaviour, see docs/install-server.md.
+ENV QUIRELOOP_COMPILE_SANDBOX=required
 EXPOSE 4173
 VOLUME /data
 

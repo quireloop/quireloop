@@ -5,7 +5,10 @@ import fastifySecureSession from '@fastify/secure-session';
 import fastifyWebsocket from '@fastify/websocket';
 import fastifyHelmet from '@fastify/helmet';
 import fs from 'node:fs';
-import { PUBLIC_DIR, BASE_PATH, SESSION_DAYS } from './config.js';
+import { PUBLIC_DIR, BASE_PATH, SESSION_DAYS, TRUST_PROXY, SECURE_COOKIES } from './config.js';
+import { isSameOrigin } from './lib/origin.js';
+import * as collab from './lib/collab.js';
+import { migrateHomeFolders } from './lib/library.js';
 import { loadOrCreateSessionKey, migrateUserRoles } from './lib/auth.js';
 import healthRoutes from './routes/health.js';
 import authRoutes from './routes/auth.js';
@@ -35,7 +38,16 @@ import registerMultipart from './plugins/multipart.js';
 const SESSION_SECONDS = SESSION_DAYS * 24 * 60 * 60;
 
 export async function buildApp({ logger = true } = {}) {
-  const app = Fastify({ logger });
+  const app = Fastify({ logger, trustProxy: TRUST_PROXY });
+
+  // See lib/origin.js. Reading is left alone: a cross-site page can't see the
+  // answer, and links into Quireloop from elsewhere have to keep working.
+  app.addHook('onRequest', async (req, reply) => {
+    const opensSocket = String(req.headers.upgrade ?? '').toLowerCase() === 'websocket';
+    const reads = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
+    if ((reads && !opensSocket) || isSameOrigin(req)) return undefined;
+    return reply.code(403).send({ error: 'this request did not come from Quireloop itself' });
+  });
 
   // File content is uploaded as raw text, not JSON.
   app.addContentTypeParser('text/plain', { parseAs: 'string' }, (req, body, done) => {
@@ -43,6 +55,7 @@ export async function buildApp({ logger = true } = {}) {
   });
 
   await migrateUserRoles();
+  await migrateHomeFolders();
 
   await app.register(fastifyHelmet, {
     contentSecurityPolicy: {
@@ -74,12 +87,20 @@ export async function buildApp({ logger = true } = {}) {
       httpOnly: true,
       sameSite: 'lax',
       maxAge: SESSION_SECONDS,
-      secure: process.env.QUIRELOOP_SECURE_COOKIES === 'true',
+      secure: SECURE_COOKIES,
     },
   });
 
   await registerMultipart(app);
-  await app.register(fastifyWebsocket);
+  // One message carries at most one edit, and the largest file that can be
+  // edited is 8 MB. The library's own limit is 100 MB per message.
+  // Whatever was typed in the last two seconds is still only in memory, so
+  // closing writes it out and tells each tab why it is being disconnected.
+  // Added before the websocket plugin on purpose: that plugin's own preClose
+  // hook reports itself finished twice, and the second report was taken as
+  // this one being done, so the process exited in the middle of the save.
+  app.addHook('preClose', () => collab.shutdown());
+  await app.register(fastifyWebsocket, { options: { maxPayload: 16 * 1024 * 1024 } });
   // Every route file already defines its full path (e.g. '/api/health',
   // '/ws/:id/*'); the prefix here shifts all of them under BASE_PATH as a
   // group so the app can be mounted at the domain root (default, empty

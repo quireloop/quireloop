@@ -41,6 +41,16 @@ GB of disk — see the size discussion in the `Dockerfile`'s comments) the
 first time; rebuilds after that are fast thanks to Docker's layer cache as
 long as `package*.json` hasn't changed.
 
+Check that it came up the way it should:
+
+```
+docker compose ps                              # "healthy" after about 20 seconds
+docker compose logs | grep "compile sandbox"   # should say: compile sandbox: on
+```
+
+If the second line says the sandbox cannot start, compiling is refused
+until that is fixed; see [What a compile may touch](#what-a-compile-may-touch).
+
 Once it's up, open `http://<this-host>:4173`. **The first account you
 create becomes the admin** — there's no separate setup wizard, signup
 itself is the setup step. After that first account exists, signup locks
@@ -72,13 +82,21 @@ reverse: put a saved `data/` back in place and `docker compose up -d`.
 
 **Upgrade:**
 ```
+cp -a data data.before-upgrade      # or your usual backup; see below
 git pull
 docker compose up -d --build
+docker compose logs | grep "compile sandbox"
 ```
 This rebuilds the image against your current `./data` (untouched by the
 rebuild — it's a bind mount, not baked into the image) and restarts the
-container. Take a backup first if the changelog mentions anything data-
-format-related.
+container. Stopping writes every open file to disk first, people who are
+editing see "Offline" for the few seconds it takes, and their tabs reconnect
+by themselves with nothing lost. See
+[Upgrading from an earlier version](#upgrading-from-an-earlier-version) for
+what changed in this release.
+
+**Settings** go in a file named `.env` beside `docker-compose.yml`;
+[`deploy/docker.env.example`](../deploy/docker.env.example) lists them.
 
 **TLS:** see [the nginx section](#tls-nginx-in-front-of-either-option)
 below — put nginx in front of the container's port 4173 rather than
@@ -155,11 +173,35 @@ Copy it to `/etc/nginx/sites-available/quireloop`, fill in your domain,
 symlink into `sites-enabled`, get a cert (`certbot --nginx -d your.domain`
 is the easy path), `nginx -t && systemctl reload nginx`.
 
-Once TLS is live, set `QUIRELOOP_SECURE_COOKIES=true` (Docker: in
-`docker-compose.yml`'s `environment:` or a `.env` file; bare metal:
-uncomment the line in the systemd unit) so the session cookie gets the
-`secure` flag. Leaving it unset over HTTPS still works, just with a
-slightly weaker cookie.
+The app has to know that nginx is in front of it, so that it takes nginx's
+word for each visitor's address (the sign-in limit counts wrong passwords per
+address) and for whether they arrived over https (which marks the sign-in
+cookie https-only).
+
+- **Bare metal, nginx on the same machine:** nothing to set. Requests from
+  `127.0.0.1` are believed by default. Add `QUIRELOOP_HOST=127.0.0.1` to the
+  unit so the app cannot be reached around nginx.
+- **Docker, nginx on the host:** nginx reaches the container through Docker's
+  gateway address rather than `127.0.0.1`, so say so in `.env`:
+
+  ```
+  QUIRELOOP_BIND=127.0.0.1
+  QUIRELOOP_TRUST_PROXY=uniquelocal
+  ```
+
+  The first line makes nginx the only way in. Do not set the second without
+  the first: with the port open to the network, anyone could send those
+  headers themselves.
+
+Check it from a browser: sign in, open the developer tools, and look at the
+`session` cookie. It should be marked `Secure`. If it is not, the app is not
+believing nginx; `QUIRELOOP_SECURE_COOKIES=true` forces the flag regardless.
+
+**Under a path** (`https://your-domain/quireloop/`): set
+`QUIRELOOP_BASE_PATH=/quireloop`, build the frontend with
+`VITE_BASE_PATH=/quireloop/`, and in the nginx config write the two
+`location` blocks as `/quireloop/ws/` and `/quireloop/`, leaving `proxy_pass`
+without a path. The comment in the example config says the same.
 
 ## Configuration reference
 
@@ -174,7 +216,13 @@ unit, or just prefix the `node` command when running manually.
 | `QUIRELOOP_HOST` | `0.0.0.0` | Address the server listens on. `127.0.0.1` accepts connections from this machine only, which suits a server behind nginx on the same machine. `quireloop start` from pip defaults to `127.0.0.1`. |
 | `QUIRELOOP_DATA_DIR` | `<repo>/data` | Where all persistent state lives — accounts, invites, the session-signing key, and every project (with its git history and version snapshots). Docker's image sets this to `/data` and expects a volume mounted there; leave it as the image default rather than overriding it unless you know why you're changing it. |
 | `QUIRELOOP_OPEN_SIGNUP` | unset (`false`) | When `true`, signup stays open to anyone who can reach the server, even after the first account exists. Default behavior (unset) is: the very first account can always sign up freely (bootstrapping), and every account after that requires an admin-issued invite code/link. |
-| `QUIRELOOP_SECURE_COOKIES` | unset (`false`) | When `true`, the session cookie is set with the `secure` flag, so browsers will only send it over HTTPS. Set this once TLS (e.g. the nginx config above) is actually in front of the server — turning it on without TLS in place will lock everyone out, since the cookie won't be sent back over plain HTTP. |
+| `QUIRELOOP_SECURE_COOKIES` | unset (follows the request) | Unset, the session cookie is marked `secure` whenever the visitor arrived over HTTPS, as reported by a proxy the server trusts (see `QUIRELOOP_TRUST_PROXY`), and left unmarked over plain HTTP so a laptop install keeps working. `true` always marks it — turning that on without TLS in place locks everyone out, since the cookie won't be sent back over plain HTTP. `false` never marks it. |
+| `QUIRELOOP_TRUST_PROXY` | `loopback` | Which addresses are believed when they send `X-Forwarded-For` and `X-Forwarded-Proto`: a reverse proxy, and nothing else. The default believes this machine only, which is right for nginx beside a bare-metal install. In Docker behind nginx on the host, set `uniquelocal` together with `QUIRELOOP_BIND=127.0.0.1`. Also takes `true`, `false`, a number of proxy hops, or a comma-separated list of addresses and ranges. Believing an address that isn't your proxy lets visitors pick their own address and dodge the sign-in limit. |
+| `QUIRELOOP_ALLOWED_ORIGINS` | unset | Requests that change something, and editing connections, are accepted from Quireloop's own pages only. This lists other origins to accept as well, comma-separated (`https://tools.example.org`). Almost never needed. |
+| `QUIRELOOP_BIND`, `QUIRELOOP_PORT` | `0.0.0.0`, `4173` | Docker only (read by `docker-compose.yml`): the host address and port the container is published on. `127.0.0.1` once nginx is in front. |
+| `QUIRELOOP_COMPILE_SANDBOX` | `auto`; `required` in the Docker image | Whether LaTeX may run outside the sandbox. See [What a compile may touch](#what-a-compile-may-touch). |
+| `QUIRELOOP_HOME_BY_EMAIL` | unset (`false`) | When `true`, every account, not just admins, is offered `<home base>/<name before the @>` as its server folder without an admin assigning it. Only safe where nobody can sign up with an address that isn't theirs. See [Opening folders already on the server](#opening-folders-already-on-the-server). |
+| `QUIRELOOP_OLLAMA_ALLOWED_HOSTS` | unset | Limits the Ollama servers members may point their own assistant at, comma-separated `host:port` (`localhost:11434,gpu1.lab:11434`). Unset, any http(s) address is accepted except the link-local range. The server makes requests to whatever address a member types, so on a server with internal services worth protecting, set this. |
 | `QUIRELOOP_PAM_ENABLED` | unset (`false`) | When `true`, members can log in with **this host's own UNIX accounts** — same username, password and authenticator code as SSH — and their projects live in their real home directory. Requires the auth helper to be installed; see [Logging in with server accounts](#logging-in-with-server-accounts). Email/password accounts keep working alongside it. |
 | `QUIRELOOP_PAM_HELPER` | `sudo -n /usr/local/libexec/quireloop-pam-auth` | How to invoke that helper. Change it only to use a different install path or a socket-activated helper instead of sudo. |
 | `QUIRELOOP_PAM_EMAIL_DOMAIN` | `localhost` | Sharing and collaborator lists are keyed on email, but a UNIX account has only a username, so Quireloop synthesizes `<username>@<this domain>`. Set it to something recognisable, e.g. your lab's domain. |
@@ -331,8 +379,40 @@ Environment=QUIRELOOP_COMPILE_SANDBOX=required
 **Without the sandbox, any LaTeX engine can read any file the service user can,
 and LuaLaTeX can also write to them**, including every project. (TeX Live
 2026 stopped honouring the old `openin_any` setting, so nothing else blocks it.) Only run that way when you trust everyone who
-can edit. The sandbox usually can't start inside Docker, so a Docker install has
-only the container around it, which still holds all the projects.
+can edit.
+
+### In Docker
+
+The image includes bubblewrap and sets `QUIRELOOP_COMPILE_SANDBOX=required`:
+the container holds every project, so a compile runs in the sandbox or not at
+all. Earlier images had no sandbox and compiled with access to everything in
+`/data`.
+
+The sandbox makes its own namespaces, which Docker's default system-call
+filter forbids. `docker-compose.yml` therefore starts the container with
+[`deploy/docker-seccomp.json`](../deploy/docker-seccomp.json): Docker's own
+default filter with eight more calls allowed (`clone`, `unshare`, `setns`,
+`mount`, `umount`, `umount2`, `pivot_root`, `sethostname`). The container gets
+no added capabilities and is not privileged. With plain `docker run`, pass
+`--security-opt seccomp=deploy/docker-seccomp.json --init`.
+
+Check after starting:
+
+```
+docker compose logs | grep "compile sandbox"
+docker compose exec quireloop bwrap --ro-bind / / --unshare-net --unshare-pid true && echo sandbox works
+```
+
+| The log says | What to do |
+|---|---|
+| `compile sandbox: on` | Nothing. |
+| `compile sandbox: cannot start, and it is required…` | Compiles are refused, with a message saying so. On a host with AppArmor (Ubuntu, Debian), Docker's AppArmor profile also forbids the sandbox's mounts: uncomment `- apparmor=unconfined` in `docker-compose.yml` and `docker compose up -d`. On Ubuntu 24.04 or later also run `sudo bash scripts/install-compile-sandbox.sh` once on the host, which loads the AppArmor profile that lets bubblewrap make namespaces. |
+| still cannot start | Either run Quireloop on [bare metal](#bare-metal-no-docker), where `scripts/install-compile-sandbox.sh` sets the sandbox up, or accept the risk described above by putting `QUIRELOOP_COMPILE_SANDBOX=auto` in `.env`. `auto` compiles without the sandbox and says so in the log at every start. |
+
+The seccomp profile was tested on Docker Desktop (WSL2 kernel 6.x, no
+AppArmor). The two AppArmor rows above follow from how Docker and Ubuntu
+restrict namespaces and were not run on such a host; the check commands tell
+you which case you are in.
 
 If TeX is installed outside `/usr`, list its folder in
 `QUIRELOOP_COMPILE_SANDBOX_PATHS` (colon-separated). Each project keeps a font
@@ -365,6 +445,15 @@ out which directory that is in three steps, most explicit first:
    install; that's what makes running Quireloop on your own laptop work with
    nothing set. It's recorded on the account the first time it applies, so a
    second person signing up doesn't make your folders disappear.
+
+Step 2 applies to **admins only**, unless `QUIRELOOP_HOME_BY_EMAIL=true`. An
+email address is whatever someone typed when they signed up, so on a server
+with invites or open sign-up, `arjun@anything.example` would otherwise be
+handed `/home/arjun`. Everyone else gets a folder when an admin assigns one;
+the Users tab offers the conventional folder with one click. Accounts that
+already had a folder through this convention before the upgrade keep it: it is
+written into the account the first time the new version starts. Server-account
+(PAM) logins are unaffected, since those are tied to the real unix user.
 
 Step 2 is a convention, not a guarantee: if your Quireloop account is
 `you@gmail.com` but your papers are under `/home/arjun`, step 2 finds nothing
@@ -416,10 +505,67 @@ service runs as root, "their home directory" is enforced by Quireloop alone.
 Run it as an unprivileged user.
 
 **Security checklist before going live:**
-- Set `QUIRELOOP_SECURE_COOKIES=true` once nginx TLS is actually in front (see above) — it's opt-in, easy to forget, and without it the session cookie isn't marked HTTPS-only.
+- TLS in front, and the `session` cookie shows as `Secure` in the browser (see the nginx section).
+- The app is reachable only through nginx: `QUIRELOOP_BIND=127.0.0.1` (Docker) or `QUIRELOOP_HOST=127.0.0.1` (bare metal).
+- The log says `compile sandbox: on`.
+- The admin account has two-factor sign-in turned on.
+- Backups run, and you have restored one once (below).
 - If this deployment has existing `data/` state from earlier testing, run `chmod 600 data/users.json data/session-key data/invites.json data/share-links.json 2>/dev/null` once — new installs get correct permissions automatically, but files created before this fix don't retroactively tighten.
 
 There's no `QUIRELOOP_` variable for the login rate limiter or the compile
 engine choice — the rate limiter's thresholds are fixed in
 `server/src/lib/rateLimit.js`, and the compile engine (pdflatex/xelatex/
 lualatex) is a per-project setting in the UI, not a server-wide one.
+
+## Backup and restore
+
+Everything is in the data directory (`./data` with Docker,
+`QUIRELOOP_DATA_DIR` otherwise): plain files, no database.
+
+- **Continuous:** `scripts/quireloop-backup.sh` with the timer in `deploy/`
+  keeps dated copies on another disk and reports its last run in Admin panel →
+  Backups. It can run while the server does.
+- **By hand, before an upgrade:** `cp -a data data.before-upgrade`. For a copy
+  guaranteed to hold the last keystroke, stop the server first (`docker compose
+  stop` or `systemctl stop quireloop`): stopping writes every open file.
+
+**Restore:** stop the server, put the saved directory back in place of the
+data directory with its owner unchanged (uid 1000 for Docker), start the
+server. People's browsers keep their own copy of what they were editing, and
+that copy belongs to the data as it was *after* the backup. If you restore an
+older copy, tell people to reload their tabs; a tab whose history no longer
+matches the server's is told so and starts again from the server's text, with
+its unsent text offered as a download.
+
+## Upgrading from an earlier version
+
+No manual migration of the data directory is needed. What changes when the new
+version starts, and what to check:
+
+1. **Take a copy of the data directory first** (above).
+2. **Docker:** `git pull && docker compose up -d --build`. The compose file
+   now starts the container with `deploy/docker-seccomp.json` and the image
+   refuses to compile outside the sandbox. Run
+   `docker compose logs | grep "compile sandbox"`; if it does not say `on`,
+   follow the table under [In Docker](#in-docker) before people try to compile.
+   **Bare metal:** `git pull && npm ci && npm run build --workspace=web &&
+   sudo systemctl restart quireloop`.
+3. **Behind nginx in Docker:** add `QUIRELOOP_BIND=127.0.0.1` and
+   `QUIRELOOP_TRUST_PROXY=uniquelocal` to `.env`, and add
+   `proxy_set_header X-Forwarded-Host $host;` to both `location` blocks of your
+   nginx config (the example has it). Until then things work as before: the
+   sign-in limit counts everyone as one address.
+4. **Server folders:** members (not admins) no longer get `/home/<name>` from
+   their email address alone. Whoever had one keeps it. New members need it
+   assigned in Admin panel → Users, or set `QUIRELOOP_HOME_BY_EMAIL=true`.
+5. **People who are signed in stay signed in.** Tabs left open on the old
+   version keep working against the new server and pick up the new page on
+   reload. Computers linked for offline work keep syncing; update them when
+   convenient.
+6. `settings.json` gains one line (`homeFoldersMigrated`), and accounts that
+   change their password or sign out everywhere gain a `sessionEpoch` number.
+   Going back to the previous version ignores both.
+
+What you should see afterwards: the status beside the project name says
+"Saved" only once the server has the text on disk, "Saving…" in between, and
+"Offline, not sent yet" or "Not saved: …" in red when it is not.

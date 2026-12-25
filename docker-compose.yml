@@ -26,12 +26,30 @@ services:
     # `quireloop` by service-name DNS, which the default bridge doesn't do).
     network_mode: bridge
     ports:
-      # host:container — change the left side if 4173 is already taken on
-      # this machine. Left as-is, the app is reachable at
-      # http://<this-host>:4173 directly; put nginx (deploy/nginx.conf.example)
-      # in front of it for TLS/a real domain instead of exposing this port
-      # straight to the internet.
-      - '4173:4173'
+      # host:container. Left as it is, the app answers on every address of
+      # this machine at http://<this-host>:4173. Once nginx is in front (see
+      # deploy/nginx.conf.example) put QUIRELOOP_BIND=127.0.0.1 in .env so
+      # the only way in is through nginx and its TLS. QUIRELOOP_PORT changes
+      # the host port if 4173 is taken.
+      - '${QUIRELOOP_BIND:-0.0.0.0}:${QUIRELOOP_PORT:-4173}:4173'
+    # LaTeX compiles run inside a bubblewrap sandbox, which has to create its
+    # own namespaces. Docker's default system-call filter forbids that, so
+    # this one is Docker's default plus the handful of calls bubblewrap needs
+    # (see the comment inside it). The container gets no extra capabilities
+    # and is not privileged.
+    security_opt:
+      - seccomp=./deploy/docker-seccomp.json
+      # Hosts with AppArmor (Ubuntu, Debian): Docker's default AppArmor
+      # profile also forbids the mounts the sandbox makes. If the log says
+      # "compile sandbox: cannot start", uncomment the next line. On Ubuntu
+      # 24.04 and later also run `sudo bash scripts/install-compile-sandbox.sh`
+      # once on the host. See "What a compile may touch" in docs/install-server.md.
+      # - apparmor=unconfined
+    # A proper init as process 1, so finished compile helpers are reaped.
+    init: true
+    # Stopping writes every open file to disk first; give it time to finish
+    # before Docker kills the process.
+    stop_grace_period: 30s
     volumes:
       # Everything Quireloop keeps state in — accounts, invites, the
       # session-signing key, every project (with its own git history and
@@ -45,6 +63,17 @@ services:
       # configuration reference for what each one does.
       QUIRELOOP_OPEN_SIGNUP: ${QUIRELOOP_OPEN_SIGNUP:-}
       QUIRELOOP_SECURE_COOKIES: ${QUIRELOOP_SECURE_COOKIES:-}
+      # Behind nginx on the host, requests reach the container from Docker's
+      # gateway address, not from 127.0.0.1. Naming it here ("uniquelocal"
+      # covers Docker's private ranges) lets the server believe nginx about
+      # each visitor's real address and about https. Only set it together
+      # with QUIRELOOP_BIND=127.0.0.1: with the port open to the network,
+      # anyone could send those headers themselves.
+      QUIRELOOP_TRUST_PROXY: ${QUIRELOOP_TRUST_PROXY:-}
+      # "required" (the image's default) refuses to compile outside the
+      # sandbox. "auto" compiles without it when it cannot start; only for a
+      # server where everyone who can edit is trusted with every project.
+      QUIRELOOP_COMPILE_SANDBOX: ${QUIRELOOP_COMPILE_SANDBOX:-required}
       # Runtime half of the subpath setting above — must be the same value
       # as VITE_BASE_PATH minus the trailing slash (e.g. "/quireloop").
       QUIRELOOP_BASE_PATH: ${QUIRELOOP_BASE_PATH:-}

@@ -77,7 +77,7 @@ export default function CommandPalette({ open, onClose, commands }) {
         <input
           ref={inputRef}
           value={query}
-          placeholder="Search commands and files…"
+          placeholder="Search commands and files…" aria-label="Search commands and files…"
           onChange={(e) => {
             setQuery(e.target.value);
             setIndex(0);

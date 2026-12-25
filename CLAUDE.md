@@ -119,6 +119,17 @@ the project index, loads the manifest once, decorates `req.ownerId` /
 which is why `projectIndex.json` exists and why losing an entry there makes a
 project permanently unreachable.
 
+A global `onRequest` hook (`lib/origin.js`) refuses anything that changes
+state, and every websocket upgrade, unless it comes from Quireloop's own pages:
+`Sec-Fetch-Site` where the browser sends it, otherwise `Origin` against `Host` /
+`X-Forwarded-Host`. Requests with neither header are programs (the sync client,
+tests) and pass. `SameSite=Lax` alone does not cover sibling subdomains or
+websockets. A session carries the account's `sessionEpoch`; `requireAuth`
+rejects a session whose number is behind (password change, "sign out
+everywhere"), and every login path must go through `startSession`.
+`trustProxy` defaults to loopback (`QUIRELOOP_TRUST_PROXY`), which is what
+makes `req.ip` and the `secure: 'auto'` cookie right behind nginx.
+
 Every route file declares its own full path (`/api/...`), and `buildApp`
 registers them all under `BASE_PATH` so the app can mount at the domain root or
 behind a reverse-proxy subpath. The frontend mirror is `web/src/basePath.js`
@@ -145,11 +156,50 @@ file; an outside change is applied to a fork of `baseState` and merged in, so
 browser edits made meanwhile survive alongside it. Disk checks and saves for a
 room run one at a time through `serialize`.
 
+**"Saved" is acknowledged, not assumed.** Two message types extend the
+protocol: 4 (`[4, seq]` from a tab means "tell me when everything I sent up to
+here is on disk"; the same back from the server is that confirmation, sent only
+after the file and `.bin` are written) and 5 (`[5, reason]`: a save failed, and
+is being retried). Old clients ignore both. The editor's status pill is driven
+by these and nothing else; do not reintroduce "connected means saved".
+
+**Close codes tell a tab what to do** (`CLOSE` in `lib/collab.js`): 4000 the
+history was replaced, drop the local copy and start from the server's; 4001
+access changed, reconnect; 4003 access removed; 4004 the file is gone (reason
+`moved <path>` on a rename, and the tab follows it); 4005 not a text file; 1012
+server stopping. Anything that takes a file or a person's access away must go
+through the matching function (`closePath`, `beforeMove`/`afterMove`,
+`invalidateProject`, `closeProject`, `revalidateConnections`) *before* touching
+the disk or manifest, or the open room saves the old state back two seconds
+later. That was the cause of deleted files reappearing and removed
+collaborators still writing.
+
+**Histories are never merged unless they are the same history.** A rename moves
+the `.bin` with the file. A delete keeps it as a tombstone so a file made again
+under that name continues the history a browser may still hold. A restore
+bumps `collabGeneration` and removes the states. A tab whose state vector
+shares nothing with the room's is closed with 4000 at SyncStep1 and removed
+from the room at once, since its SyncStep2 is already on the way.
+
+Whole-project rewrites (restore, `git pull`) run inside `withProjectLock`;
+saves defer rather than wait while it is held, because the lock holder is
+itself waiting for the rooms' save queues. Versions hold the paper only:
+`.git` and `.quireloop*` are neither snapshotted nor rolled back
+(`isProjectRecord` in `lib/versions.js`).
+
+Shutdown: `collab.shutdown()` runs as a `preClose` hook that must stay
+registered *before* `@fastify/websocket`, whose own hook calls `done` twice and
+would otherwise end ours mid-save. `test/live-shutdown.test.js` covers it.
+
 ### Compile
 
 `lib/latex.js` runs `latexmk` with `-g` (force rebuild) and no `-halt-on-error`,
 deliberately: LaTeX usually still emits a usable PDF alongside its errors.
 Success is therefore "did a PDF land on disk", never the exit code.
+Every compile goes through `lib/compileSandbox.js` (bubblewrap, clean
+environment, limits). The Docker image sets `QUIRELOOP_COMPILE_SANDBOX=required`
+and needs `deploy/docker-seccomp.json`; do not relax either to make a compile
+pass.
 Concurrency is bounded by a global semaphore (half the cores) plus a per-project
 lock, since one `build/` directory is shared. Raw logs are parsed into structured
 diagnostics by `lib/latexLog.js`. A successful compile auto-snapshots into
@@ -171,6 +221,13 @@ memoizes one app per file to enforce this; asking for two data dirs in one file
 silently returns the first. Any suite asserting on admin role or signup counts
 needs its own file (hence the split `*-concurrency.test.js` files).
 
+Tests of what connected people experience (`test/live-*.test.js`,
+`test/sync.test.js`) start real servers through `test/live.js`, because
+`app.inject()` cannot hold a websocket. Its `openEditor` is a browser as a room
+sees it, including the save acknowledgements and close codes. Browser-level
+scenarios (two contexts, a cuttable proxy, server restarts) are not in the
+repo's test suite; they need Chromium.
+
 The concurrency tests are regressions for measured data loss. To confirm they
 still bite, disable `withLock` in `jsonStore.js` and re-run — they should all
 fail. Ad-hoc curl loops are a poor substitute here; requests rejected for invite
@@ -181,7 +238,12 @@ or rate-limit reasons look identical to lost writes in the persisted count.
 `QUIRELOOP_DATA_DIR` (storage location), `QUIRELOOP_BASE_PATH` /
 `VITE_BASE_PATH` (subpath mount, must agree), `QUIRELOOP_OPEN_SIGNUP` (defaults
 to invite-only once one user exists; the first account created is always the
-admin), `QUIRELOOP_SECURE_COOKIES` (set for TLS deployments),
+admin), `QUIRELOOP_SECURE_COOKIES` (unset follows the request; `true`/`false`
+force it), `QUIRELOOP_TRUST_PROXY` (whose `X-Forwarded-*` to believe, default
+loopback), `QUIRELOOP_ALLOWED_ORIGINS`, `QUIRELOOP_COMPILE_SANDBOX`
+(`auto`/`required`/`off`), `QUIRELOOP_HOME_BY_EMAIL` (the home-folder
+convention for non-admins, off by default because an email is self-chosen),
+`QUIRELOOP_OLLAMA_ALLOWED_HOSTS`,
 `QUIRELOOP_USER_HOME_BASE` (where the per-member "your own folder on this host"
 convention looks, default `/home`) and `QUIRELOOP_LIBRARY_DIRS` (extra *shared*
 directories every member may open projects from),

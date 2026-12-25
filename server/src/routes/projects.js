@@ -23,6 +23,14 @@ import { findUserByEmail, findUserById, listUsers } from '../lib/auth.js';
 import * as sharedIndex from '../lib/sharedIndex.js';
 import * as shareLinks from '../lib/shareLinks.js';
 import { ignoreRemoteProject } from '../lib/syncClient.js';
+import * as collab from '../lib/collab.js';
+
+const COMPILERS = ['pdflatex', 'xelatex', 'lualatex'];
+const MAX_NAME_LENGTH = 200;
+
+function validName(name) {
+  return typeof name === 'string' && name.trim().length > 0 && name.length <= MAX_NAME_LENGTH;
+}
 
 const EXPORT_IGNORE = ['build/**', 'versions/**', 'manifest.json', '.git/**', '.quireloop*', '.quireloop*/**'];
 
@@ -38,10 +46,10 @@ export default async function projectsRoutes(app) {
 
   app.post('/api/projects', { preHandler: requireAuth }, async (req, reply) => {
     const { name, templateId } = req.body ?? {};
-    if (!name || typeof name !== 'string') {
-      return reply.code(400).send({ error: 'name is required' });
+    if (!validName(name)) {
+      return reply.code(400).send({ error: `a name of at most ${MAX_NAME_LENGTH} characters is required` });
     }
-    const manifest = await createProject(req.userId, name, templateId);
+    const manifest = await createProject(req.userId, name.trim(), templateId);
     return reply.code(201).send(manifest);
   });
 
@@ -76,12 +84,18 @@ export default async function projectsRoutes(app) {
 
   app.patch('/api/projects/:id', { preHandler: requireProjectWrite }, async (req, reply) => {
     const { name, mainFile, compiler } = req.body ?? {};
+    if (name !== undefined && !validName(name)) {
+      return reply.code(400).send({ error: `a name of at most ${MAX_NAME_LENGTH} characters is required` });
+    }
+    if (compiler !== undefined && !COMPILERS.includes(compiler)) {
+      return reply.code(400).send({ error: `the compiler must be one of ${COMPILERS.join(', ')}` });
+    }
     if (mainFile && (!isSafeMainFile(mainFile) || !(req.manifest.files ?? []).some((f) => f.path === mainFile))) {
       return reply.code(400).send({ error: 'the main file must be a .tex file inside the project' });
     }
     return updateManifest(req.ownerId, req.params.id, (manifest) => ({
       ...manifest,
-      ...(name ? { name } : {}),
+      ...(name ? { name: name.trim() } : {}),
       ...(mainFile ? { mainFile } : {}),
       ...(compiler ? { compiler } : {}),
     }));
@@ -89,7 +103,11 @@ export default async function projectsRoutes(app) {
 
   app.delete('/api/projects/:id', { preHandler: requireProjectOwner }, async (req, reply) => {
     if (req.manifest.sync) await ignoreRemoteProject(req.manifest.sync.remoteId);
+    // First, so no open file is saved into a folder that is being removed.
+    await collab.closeProject(req.ownerId, req.params.id);
     await deleteProject(req.ownerId, req.params.id);
+    for (const c of req.manifest.collaborators ?? []) await sharedIndex.removeShare(c.userId, req.params.id);
+    await shareLinks.revokeAllForProject(req.params.id);
     return reply.code(204).send();
   });
 
@@ -183,6 +201,9 @@ export default async function projectsRoutes(app) {
       collaborators: (current.collaborators ?? []).filter((c) => c.userId !== userId),
     }));
     await sharedIndex.removeShare(userId, req.params.id);
+    // Whatever they have open closes now. Access used to be read once, when a
+    // file was opened, so a tab left open went on editing after this.
+    await collab.revalidateConnections({ ownerId: req.ownerId, projectId: req.params.id });
     return manifest;
   });
 
@@ -194,12 +215,14 @@ export default async function projectsRoutes(app) {
     if (!(req.manifest.collaborators ?? []).some((c) => c.userId === req.params.userId)) {
       return reply.code(404).send({ error: 'not a collaborator on this project' });
     }
-    return updateManifest(req.ownerId, req.params.id, (current) => ({
+    const manifest = await updateManifest(req.ownerId, req.params.id, (current) => ({
       ...current,
       collaborators: (current.collaborators ?? []).map((c) =>
         c.userId === req.params.userId ? { ...c, role } : c
       ),
     }));
+    await collab.revalidateConnections({ ownerId: req.ownerId, projectId: req.params.id });
+    return manifest;
   });
 
   app.post('/api/projects/:id/share-links', { preHandler: requireProjectOwner }, async (req, reply) => {
@@ -269,6 +292,7 @@ export default async function projectsRoutes(app) {
       };
     });
     if (joined) await sharedIndex.addShare(req.userId, link.projectId, link.ownerId);
+    await collab.revalidateConnections({ ownerId: link.ownerId, projectId: link.projectId });
     return { projectId: link.projectId };
   });
 }

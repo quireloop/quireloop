@@ -267,6 +267,13 @@ export async function syncFilesFromDisk(ownerId, projectId) {
   return updateManifest(ownerId, projectId, async (manifest) => {
     const relPaths = await walkFiles(dir);
     const files = relPaths.map((p) => ({ path: p, type: fileTypeFor(p) }));
+    // An empty folder has no file to be found by, so it is kept by its own
+    // entry for as long as it exists.
+    for (const entry of manifest.files ?? []) {
+      if (entry.type !== 'folder') continue;
+      const stat = await fs.stat(path.join(dir, entry.path)).catch(() => null);
+      if (stat?.isDirectory()) files.push(entry);
+    }
     const mainFile = files.some((f) => f.path === manifest.mainFile)
       ? manifest.mainFile
       : (files.find((f) => f.type === 'tex')?.path ?? manifest.mainFile);
@@ -286,18 +293,30 @@ export async function upsertFileEntry(ownerId, projectId, relPath, extra = {}) {
   });
 }
 
-export async function removeFileEntry(ownerId, projectId, relPath) {
-  return updateManifest(ownerId, projectId, (manifest) => ({
-    ...manifest,
-    files: manifest.files.filter((f) => f.path !== relPath),
-  }));
+// What the compile falls back to when the file it was pointed at is gone.
+function fallbackMainFile(files, mainFile) {
+  if (files.some((f) => f.path === mainFile)) return mainFile;
+  return files.find((f) => f.path === 'main.tex')?.path ?? files.find((f) => f.type === 'tex')?.path ?? mainFile;
 }
 
-export async function renameFileEntry(ownerId, projectId, oldPath, newPath) {
+export async function removeFileEntry(ownerId, projectId, relPath) {
+  return updateManifest(ownerId, projectId, (manifest) => {
+    const files = manifest.files.filter((f) => f.path !== relPath);
+    return { ...manifest, files, mainFile: fallbackMainFile(files, manifest.mainFile) };
+  });
+}
+
+// Renames a file, or a folder and everything listed under it. The main file
+// follows its own rename: left pointing at the old name, every compile failed
+// until someone noticed and picked it again.
+export async function renamePathEntries(ownerId, projectId, oldPath, newPath) {
+  const moved = (p) => (p === oldPath ? newPath : p.startsWith(`${oldPath}/`) ? newPath + p.slice(oldPath.length) : null);
   return updateManifest(ownerId, projectId, (manifest) => ({
     ...manifest,
-    files: manifest.files.map((f) =>
-      f.path === oldPath ? { ...f, path: newPath, type: fileTypeFor(newPath) } : f
-    ),
+    files: manifest.files.map((f) => {
+      const to = moved(f.path);
+      return to === null ? f : { ...f, path: to, type: f.type === 'folder' ? 'folder' : fileTypeFor(to) };
+    }),
+    mainFile: moved(manifest.mainFile ?? '') ?? manifest.mainFile,
   }));
 }
