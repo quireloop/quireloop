@@ -409,10 +409,9 @@ docker compose exec quireloop bwrap --ro-bind / / --unshare-net --unshare-pid tr
 | `compile sandbox: cannot start, and it is required…` | Compiles are refused, with a message saying so. On a host with AppArmor (Ubuntu, Debian), Docker's AppArmor profile also forbids the sandbox's mounts: uncomment `- apparmor=unconfined` in `docker-compose.yml` and `docker compose up -d`. On Ubuntu 24.04 or later also run `sudo bash scripts/install-compile-sandbox.sh` once on the host, which loads the AppArmor profile that lets bubblewrap make namespaces. |
 | still cannot start | Either run Quireloop on [bare metal](#bare-metal-no-docker), where `scripts/install-compile-sandbox.sh` sets the sandbox up, or accept the risk described above by putting `QUIRELOOP_COMPILE_SANDBOX=auto` in `.env`. `auto` compiles without the sandbox and says so in the log at every start. |
 
-The seccomp profile was tested on Docker Desktop (WSL2 kernel 6.x, no
-AppArmor). The two AppArmor rows above follow from how Docker and Ubuntu
-restrict namespaces and were not run on such a host; the check commands tell
-you which case you are in.
+Tested on Docker Desktop (no AppArmor) and on Ubuntu 22.04, where the
+`apparmor=unconfined` line is needed and enough. The Ubuntu 24.04 step follows
+from how that release restricts namespaces and was not run on such a host.
 
 If TeX is installed outside `/usr`, list its folder in
 `QUIRELOOP_COMPILE_SANDBOX_PATHS` (colon-separated). Each project keeps a font

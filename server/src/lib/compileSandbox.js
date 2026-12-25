@@ -49,16 +49,35 @@ async function exists(target) {
 
 let probe;
 
-// Ubuntu 24.04 ships bubblewrap unable to start until it has the AppArmor
-// profile in deploy/, so being installed isn't enough: it has to actually run.
-export function sandboxAvailable() {
-  probe ??= execa('bwrap', ['--ro-bind', '/', '/', '--unshare-net', '--unshare-pid', 'true'], {
-    reject: false,
-    timeout: 10_000,
-  })
-    .then((result) => result.exitCode === 0)
-    .catch(() => false);
+// Which /proc a compile gets, or null when bubblewrap can't run here at all.
+// Being installed isn't enough: Ubuntu 24.04 needs the AppArmor profile in
+// deploy/ first, and a container may allow some of this and not the rest. So it
+// is tried with the same steps a compile takes; an easier trial said "on" on
+// servers where every compile then failed.
+//
+// Docker hides parts of /proc, and Linux then refuses a fresh one inside the
+// container. TeX doesn't need it, so the compile gets an empty folder there.
+// Never the container's own: that one shows the server's environment.
+const PROC_CHOICES = [
+  ['--proc', '/proc'],
+  ['--tmpfs', '/proc'],
+];
+
+function probeSandbox() {
+  probe ??= (async () => {
+    for (const proc of PROC_CHOICES) {
+      const args = ['--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL'];
+      args.push('--ro-bind', '/', '/', ...proc, '--dev', '/dev', '--tmpfs', '/tmp', 'true');
+      const result = await execa('bwrap', args, { reject: false, timeout: 10_000 }).catch(() => null);
+      if (result?.exitCode === 0) return proc;
+    }
+    return null;
+  })();
   return probe;
+}
+
+export async function sandboxAvailable() {
+  return (await probeSandbox()) !== null;
 }
 
 // Reported at startup, and refused at compile time in "required" mode, so a
@@ -76,7 +95,7 @@ async function bubblewrapArgs(cwd, cacheDir) {
   for (const source of SYSTEM_PATHS) {
     if (await exists(source)) args.push('--ro-bind', source, source);
   }
-  args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp');
+  args.push(...(await probeSandbox()), '--dev', '/dev', '--tmpfs', '/tmp');
   // The project is read-only so a paper can't change its source or, worse,
   // plant a hook in .git that the server would later run outside this box.
   args.push('--ro-bind', cwd, cwd, '--bind', path.join(cwd, 'build'), path.join(cwd, 'build'));
